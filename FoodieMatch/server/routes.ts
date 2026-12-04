@@ -8402,20 +8402,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Match schedule items with team equipments
       const requiredItems = [];
 
-      // 장비명 정규화 (공백, 콤마/슬래시 차이 무시)
-      const normalizeEquipName = (s: string) => s.replace(/[\s,/]/g, '').toLowerCase();
+      // 장비명을 토큰(쉼표·슬래시 분리)으로 정규화해서 교집합 매칭.
+      // "탭핑기,스폿용접기 점검" → ["탭핑기","스폿용접기"] / "소화전/소화기" → ["소화전","소화기"]
+      // 기존 includes 양방향 매칭은 "이동크레인" ⊃ "크레인" 같은 오탐을 일으켰음.
+      const equipTokens = (name: string): Set<string> => {
+        const base = name.replace(/ ?점검$/, '').trim();
+        return new Set(
+          base.split(/[,/]/).map(t => t.replace(/\s/g, '').toLowerCase()).filter(Boolean)
+        );
+      };
+      const hasTokenOverlap = (a: Set<string>, b: Set<string>) => {
+        for (const x of a) if (b.has(x)) return true;
+        return false;
+      };
 
       for (const template of scheduleTemplates) {
-        // Extract base equipment name from template
-        // "지게차 점검" -> "지게차"
-        const baseName = template.equipmentName.replace(/ ?점검$/, '').trim();
-        const normalizedBase = normalizeEquipName(baseName);
+        const masterTokens = equipTokens(template.equipmentName);
 
-        // Find matching equipment in team (정규화 비교)
-        const matchingEquipment = teamEquipments.find(eq => {
-          const normalizedEq = normalizeEquipName(eq.equipmentName);
-          return normalizedEq.includes(normalizedBase) || normalizedBase.includes(normalizedEq);
-        });
+        const matchingEquipment = teamEquipments.find(eq =>
+          hasTokenOverlap(masterTokens, equipTokens(eq.equipmentName))
+        );
 
         if (matchingEquipment) {
           requiredItems.push({
@@ -8511,19 +8517,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
           requiredPhotoCount?: number;
         }> = {};
 
-        // 장비명 정규화 (공백, 콤마/슬래시 차이 무시)
-        const normalizeEquipName2 = (s: string) => s.replace(/[\s,/]/g, '').toLowerCase();
+        // 장비명을 토큰(쉼표·슬래시 분리)으로 정규화해서 교집합 매칭 (required-items 엔드포인트와 동일).
+        const equipTokens2 = (name: string): Set<string> => {
+          const base = name.replace(/ ?점검$/, '').trim();
+          return new Set(
+            base.split(/[,/]/).map(t => t.replace(/\s/g, '').toLowerCase()).filter(Boolean)
+          );
+        };
+        const hasTokenOverlap2 = (a: Set<string>, b: Set<string>) => {
+          for (const x of a) if (b.has(x)) return true;
+          return false;
+        };
 
         for (const equipmentType of equipmentTypes) {
-          // Extract base name from template
-          const baseName = equipmentType.replace(/ ?점검$/, '').trim();
-          const normalizedBase = normalizeEquipName2(baseName);
+          const masterTokens = equipTokens2(equipmentType);
 
-          // Find matching equipment in team (정규화 비교)
-          const teamEquipment = team.teamEquipments.find(eq => {
-            const normalizedEq = normalizeEquipName2(eq.equipmentName);
-            return normalizedEq.includes(normalizedBase) || normalizedBase.includes(normalizedEq);
-          });
+          const teamEquipment = team.teamEquipments.find(eq =>
+            hasTokenOverlap2(masterTokens, equipTokens2(eq.equipmentName))
+          );
 
           if (!teamEquipment) {
             equipmentStatus[equipmentType] = {
