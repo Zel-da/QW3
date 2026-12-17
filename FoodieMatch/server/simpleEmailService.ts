@@ -519,6 +519,149 @@ export async function ensureEmailConfigs() {
 </div>`,
       sendTiming: 'IMMEDIATE',
     },
+    // ── 이하 10종은 호출부 코드가 이미 있지만 템플릿이 DB에 없어 조용히 실패하던 것들. ──
+    // 변수명은 호출부가 실제로 넘기는 키와 글자 그대로 일치해야 치환됨 (대소문자 구분).
+    {
+      emailType: 'APPROVAL_WITHDRAWN',
+      subject: '[결재회수] {{TEAM_NAME}} {{YEAR}}년 {{MONTH}}월 TBM 보고서 결재 요청이 회수되었습니다',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #f59e0b;">결재 요청 회수</h2>
+  <p>{{APPROVER_NAME}}님, 안녕하세요.</p>
+  <p>{{REQUESTER_NAME}}님이 {{TEAM_NAME}} {{YEAR}}년 {{MONTH}}월 TBM 보고서 결재 요청을 회수하셨습니다.</p>
+  <p>해당 결재 건은 '작성 중' 상태로 되돌아갔으며, 재작성 후 다시 요청이 올라올 수 있습니다.</p>
+  <p style="color: #666; font-size: 14px;">별도의 조치는 필요하지 않습니다.</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
+    {
+      emailType: 'APPROVAL_REMINDER',
+      subject: '[결재독촉] {{teamName}} {{year}}년 {{month}}월 TBM 결재 대기 중 ({{daysSinceDeadline}}일 경과)',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #dc2626;">결재 처리 요청</h2>
+  <p>{{leaderName}}님, 안녕하세요.</p>
+  <p>{{requesterName}}님이 요청하신 <strong>{{teamName}} {{year}}년 {{month}}월 TBM 보고서</strong> 결재가 {{daysSinceDeadline}}일 째 대기 중입니다.</p>
+  <p>안전보건플랫폼에서 보고서를 확인하고 결재를 완료해 주세요.</p>
+  <p style="color: #666; font-size: 14px;">결재가 지연되면 현장 업무에 지장이 생길 수 있습니다.</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
+    {
+      emailType: 'POTENTIAL_RISK_NEW',
+      subject: '[잠재위험 신규 등록] {{TEAM_NAME}} — {{LOCATION}}',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #dc2626;">담당 부서 잠재위험 알림</h2>
+  <p>안전팀에서 아래와 같이 잠재위험을 등록했습니다. 확인 후 개선 조치를 회신해 주세요.</p>
+  <table style="border-collapse: collapse; width: 100%; margin: 12px 0;">
+    <tr><td style="padding: 6px; background: #f9fafb; width: 120px;"><strong>담당 부서</strong></td><td style="padding: 6px;">{{TEAM_NAME}}</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>발견 장소</strong></td><td style="padding: 6px;">{{LOCATION}}</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>발견 일자</strong></td><td style="padding: 6px;">{{DATE}}</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>등록자</strong></td><td style="padding: 6px;">{{CREATOR}}</td></tr>
+  </table>
+  <p style="background-color: #fef2f2; border-left: 4px solid #dc2626; padding: 12px; margin: 12px 0;"><strong>위험 내용:</strong><br>{{RISK}}</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
+    {
+      emailType: 'POTENTIAL_RISK_REPLIED',
+      subject: '[잠재위험 회신] {{TEAM_NAME}} — {{LOCATION}} ({{STATUS}})',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #16a34a;">잠재위험 회신 접수</h2>
+  <p>{{REPLIER}}님이 잠재위험에 대한 회신을 완료했습니다.</p>
+  <table style="border-collapse: collapse; width: 100%; margin: 12px 0;">
+    <tr><td style="padding: 6px; background: #f9fafb; width: 120px;"><strong>담당 부서</strong></td><td style="padding: 6px;">{{TEAM_NAME}}</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>발견 장소</strong></td><td style="padding: 6px;">{{LOCATION}}</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>현재 상태</strong></td><td style="padding: 6px;"><strong>{{STATUS}}</strong></td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>회신자</strong></td><td style="padding: 6px;">{{REPLIER}}</td></tr>
+  </table>
+  <p>안전보건플랫폼에서 회신 내용을 확인해 주세요.</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
+    {
+      emailType: 'POTENTIAL_RISK_REMINDER',
+      subject: '[잠재위험 미회신 독촉] {{TEAM_NAME}} — {{LOCATION}} ({{STATUS}})',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #dc2626;">잠재위험 회신 요청</h2>
+  <p>아래 잠재위험이 아직 {{STATUS}} 상태입니다. 개선 조치를 입력하고 회신해 주세요.</p>
+  <table style="border-collapse: collapse; width: 100%; margin: 12px 0;">
+    <tr><td style="padding: 6px; background: #f9fafb; width: 120px;"><strong>담당 부서</strong></td><td style="padding: 6px;">{{TEAM_NAME}}</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>발견 장소</strong></td><td style="padding: 6px;">{{LOCATION}}</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>발견 일자</strong></td><td style="padding: 6px;">{{DATE}}</td></tr>
+  </table>
+  <p style="background-color: #fef2f2; border-left: 4px solid #dc2626; padding: 12px; margin: 12px 0;"><strong>위험 내용:</strong><br>{{RISK}}</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
+    {
+      emailType: 'TBM_REMINDER',
+      subject: '[TBM 미작성 알림] {{teamName}} — {{daysOverdue}}일 미작성',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #f59e0b;">TBM 작성 요청</h2>
+  <p>{{managerName}}님, 안녕하세요.</p>
+  <p>{{teamName}}의 TBM이 <strong>{{daysOverdue}}일</strong> 미작성 상태입니다. ({{date}} 기준)</p>
+  <p>영업일 기준 TBM은 매일 작성되어야 합니다. 안전보건플랫폼에서 오늘 TBM을 작성해 주세요.</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
+    {
+      emailType: 'EDUCATION_REMINDER',
+      subject: '[안전교육 미이수] {{courseName}}',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #f59e0b;">안전교육 이수 요청</h2>
+  <p>{{userName}}님, 안녕하세요.</p>
+  <p>아직 이수하지 않으신 안전교육이 있습니다.</p>
+  <table style="border-collapse: collapse; width: 100%; margin: 12px 0;">
+    <tr><td style="padding: 6px; background: #f9fafb; width: 120px;"><strong>과정명</strong></td><td style="padding: 6px;">{{courseName}}</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>권장 이수일</strong></td><td style="padding: 6px;">{{dueDate}}</td></tr>
+  </table>
+  <p>안전보건플랫폼에 접속하여 교육을 완료해 주세요.</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
+    {
+      emailType: 'INSPECTION_REMINDER',
+      subject: '[안전점검 알림] {{month}} 점검 실시 안내',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #2563eb;">월간 안전점검 실시 알림</h2>
+  <p>{{managerName}}님, 안녕하세요.</p>
+  <p>{{month}} 안전점검 실시일입니다. 담당 팀의 월간 안전점검을 진행하고, 사진과 점검 결과를 안전보건플랫폼에 업로드해 주세요.</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
+    {
+      emailType: 'EXEC_SIGNATURE_REQUEST',
+      subject: '[임원서명 요청] {{REPORT_NAME}} ({{MONTH}}월)',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #2563eb;">임원 서명 요청</h2>
+  <p>{{TEAM_NAME}}의 {{MONTH}}월 {{REPORT_NAME}}에 대한 임원 서명이 요청되었습니다.</p>
+  <table style="border-collapse: collapse; width: 100%; margin: 12px 0;">
+    <tr><td style="padding: 6px; background: #f9fafb; width: 120px;"><strong>보고서</strong></td><td style="padding: 6px;">{{REPORT_NAME}}</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>팀명</strong></td><td style="padding: 6px;">{{TEAM_NAME}}</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>보고 월</strong></td><td style="padding: 6px;">{{MONTH}}월</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>생성일</strong></td><td style="padding: 6px;">{{CREATED_DATE}}</td></tr>
+  </table>
+  <p><a href="{{REPORT_URL}}" style="background-color: #2563eb; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px; display: inline-block;">보고서 확인 및 서명</a></p>
+  <p style="color: #999; font-size: 12px;">※ 이 템플릿은 호출 경로가 아직 연결되지 않았습니다. 트리거 코드 추가 시 자동 발송됩니다.</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
+    {
+      emailType: 'EXEC_SIGNATURE_COMPLETE',
+      subject: '[임원서명 완료] {{REPORT_NAME}} ({{MONTH}}월)',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #16a34a;">임원 서명 완료</h2>
+  <p>{{SIGNER_NAME}} {{SIGNER_ROLE}}님이 {{REPORT_NAME}}에 서명을 완료하셨습니다.</p>
+  <table style="border-collapse: collapse; width: 100%; margin: 12px 0;">
+    <tr><td style="padding: 6px; background: #f9fafb; width: 120px;"><strong>보고서</strong></td><td style="padding: 6px;">{{REPORT_NAME}}</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>보고 월</strong></td><td style="padding: 6px;">{{MONTH}}월</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>서명자</strong></td><td style="padding: 6px;">{{SIGNER_NAME}} ({{SIGNER_ROLE}})</td></tr>
+    <tr><td style="padding: 6px; background: #f9fafb;"><strong>서명 일시</strong></td><td style="padding: 6px;">{{SIGNED_DATE}}</td></tr>
+  </table>
+  <p><a href="{{REPORT_URL}}" style="background-color: #16a34a; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px; display: inline-block;">최종 보고서 보기</a></p>
+  <p style="color: #999; font-size: 12px;">※ 이 템플릿은 호출 경로가 아직 연결되지 않았습니다. 트리거 코드 추가 시 자동 발송됩니다.</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
   ];
 
   let created = 0;
