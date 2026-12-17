@@ -30,6 +30,9 @@ interface PotentialRisk {
   createdAt: string;
   createdBy?: { name?: string; username: string };
   repliedBy?: { name?: string; username: string };
+  // 가로 엑셀형 UI용 추가 필드
+  improvementPhotos?: string[];
+  actionResult?: string | null;
 }
 
 export default function PotentialRiskListPage() {
@@ -242,12 +245,14 @@ export default function PotentialRiskListPage() {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-20">현장</TableHead>
+                      <TableHead className="w-20">현장사진</TableHead>
                       <TableHead className="w-28">발굴일자</TableHead>
                       <TableHead className="w-20">사이트</TableHead>
                       <TableHead className="w-32">담당부서</TableHead>
-                      <TableHead className="min-w-[200px]">위험장소/설비</TableHead>
+                      <TableHead className="min-w-[180px]">위험장소/설비</TableHead>
                       <TableHead className="min-w-[200px]">위험요소</TableHead>
+                      <TableHead className="min-w-[200px]">개선대책/조치결과</TableHead>
+                      <TableHead className="w-20">개선후</TableHead>
                       <TableHead className="w-24">상태</TableHead>
                       <TableHead className="w-28">조치일정</TableHead>
                       <TableHead className="w-28">회신자</TableHead>
@@ -281,11 +286,35 @@ export default function PotentialRiskListPage() {
                           <span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${r.site === '아산' ? 'bg-orange-100 text-orange-700' : 'bg-blue-100 text-blue-700'}`}>{r.site}</span>
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-sm">{r.assignedTeam?.name || '-'}</TableCell>
-                        <TableCell className="text-sm max-w-[280px]">
-                          <div className="truncate">{r.location}</div>
+                        <TableCell className="text-sm max-w-[220px]">
+                          <div className="truncate" title={r.location}>{r.location}</div>
                         </TableCell>
-                        <TableCell className="text-sm max-w-[280px]">
-                          <div className="truncate">{r.riskDescription}</div>
+                        <TableCell className="text-sm max-w-[260px]">
+                          <div className="truncate" title={r.riskDescription}>{r.riskDescription}</div>
+                        </TableCell>
+                        <TableCell className="text-sm max-w-[260px]">
+                          <div className="truncate" title={r.actionResult || ''}>
+                            {r.actionResult || <span className="text-muted-foreground">-</span>}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          {Array.isArray(r.improvementPhotos) && r.improvementPhotos.length > 0 ? (
+                            <a
+                              href={r.improvementPhotos[0]}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="relative block w-14 h-14 rounded-md border overflow-hidden bg-muted hover:opacity-80"
+                              title={`개선 사진 ${r.improvementPhotos.length}장 — 클릭 시 원본`}
+                            >
+                              <img src={r.improvementPhotos[0]} alt="" className="w-full h-full object-cover" />
+                              {r.improvementPhotos.length > 1 && (
+                                <span className="absolute bottom-0 right-0 bg-black/60 text-white text-[10px] px-1 rounded-tl">+{r.improvementPhotos.length - 1}</span>
+                              )}
+                            </a>
+                          ) : (
+                            <div className="w-14 h-14 rounded-md border bg-muted flex items-center justify-center text-[10px] text-muted-foreground">없음</div>
+                          )}
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
                           {r.status === 'COMPLETED' ? (
