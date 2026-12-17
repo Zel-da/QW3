@@ -2640,50 +2640,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // 결재 요청 생성 (기존 엔드포인트 - ApprovalPage에서 사용)
-  app.post("/api/approvals/request", requireAuth, requireRole('TEAM_LEADER', 'EXECUTIVE_LEADER', 'ADMIN'), async (req, res) => {
-    try {
-      const { reportId, approverId } = req.body;
-      const requesterId = req.session.user!.id;
-
-      // 중복 체크
-      const existing = await prisma.approvalRequest.findUnique({
-        where: { reportId }
-      });
-
-      if (existing) {
-        // 회수(WITHDRAWN) 또는 반려(REJECTED)된 결재는 삭제 후 재요청 허용
-        if (existing.status === 'WITHDRAWN' || existing.status === 'REJECTED') {
-          await prisma.approvalRequest.delete({
-            where: { id: existing.id }
-          });
-        } else if (existing.status === 'APPROVED') {
-          return res.status(400).json({ message: "이미 승인된 결재입니다. 재요청이 필요하지 않습니다." });
-        } else {
-          // PENDING 상태
-          return res.status(400).json({ message: "결재 대기 중입니다. 기존 요청을 회수한 후 다시 요청해주세요." });
-        }
-      }
-
-      const approval = await prisma.approvalRequest.create({
-        data: {
-          reportId,
-          requesterId,
-          approverId,
-          status: 'PENDING'
-        },
-        include: {
-          requester: { select: SAFE_USER_SELECT },
-          approver: { select: SAFE_USER_SELECT },
-          monthlyReport: true
-        }
-      });
-
-      res.status(201).json(approval);
-    } catch (error) {
-      console.error("Failed to create approval request:", error);
-      res.status(500).json({ message: "결재 요청 생성에 실패했습니다" });
-    }
+  // (레거시) POST /api/approvals/request — 클라이언트에서 호출하지 않음.
+  // 신규 경로: POST /api/monthly-approvals/request (이메일 발송·검증 포함).
+  // 혹시 외부에서 호출할 가능성 대비 410 Gone 응답 유지.
+  app.post("/api/approvals/request", requireAuth, async (_req, res) => {
+    return res.status(410).json({
+      message: "이 엔드포인트는 더 이상 사용되지 않습니다. POST /api/monthly-approvals/request를 사용해주세요.",
+    });
   });
 
   // 대기 중인 결재 목록 조회
@@ -10851,57 +10814,10 @@ ${JSON.stringify(toolResults, null, 2)}
     }
   });
 
-  // ==================== [일회용] R2 Content-Type 보정 패치 ====================
-  // 기존에 application/octet-stream으로 저장된 video/audio 객체들의 R2 metadata를
-  // DB의 정확한 mimeType으로 sync. 호출 후 다음 PR에서 제거 예정.
-  app.post("/api/admin/patch-r2-mime", requireAuth, requireRole('ADMIN'), async (req, res) => {
-    try {
-      if (!isR2Enabled) {
-        return res.status(400).json({ message: "R2가 비활성화되어 있습니다" });
-      }
-
-      // DB의 mimeType이 video/* 또는 audio/*인 R2 객체만 대상
-      const targets = await prisma.attachment.findMany({
-        where: {
-          AND: [
-            { OR: [{ url: { contains: 'r2.dev' } }, { url: { contains: 'r2.cloudflarestorage.com' } }] },
-            { OR: [{ mimeType: { startsWith: 'video/' } }, { mimeType: { startsWith: 'audio/' } }] },
-          ],
-        },
-        select: { id: true, url: true, name: true, mimeType: true },
-      });
-
-      let patched = 0;
-      let failed = 0;
-      const failures: { key: string; error?: string }[] = [];
-
-      for (const att of targets) {
-        const match = att.url.match(/\/uploads\/(.+)$/);
-        if (!match) {
-          failed++;
-          failures.push({ key: att.url, error: 'URL pattern mismatch' });
-          continue;
-        }
-        const key = `uploads/${match[1]}`;
-        const result = await updateR2ContentType(key, att.mimeType);
-        if (result.ok) patched++;
-        else {
-          failed++;
-          if (failures.length < 5) failures.push({ key, error: result.error });
-        }
-      }
-
-      res.json({
-        message: "R2 Content-Type 패치 완료",
-        total: targets.length,
-        patched,
-        failed,
-        failures: failures.length > 0 ? failures : undefined,
-      });
-    } catch (error) {
-      console.error("Failed to patch R2 mime:", error);
-      res.status(500).json({ message: "R2 패치 실패" });
-    }
+  // (레거시) R2 Content-Type 일회용 패치 — 이미 실행 완료되어 제거.
+  // 재필요 시 git 히스토리에서 복원 가능.
+  app.post("/api/admin/patch-r2-mime", requireAuth, requireRole('ADMIN'), async (_req, res) => {
+    return res.status(410).json({ message: "이 일회용 패치 엔드포인트는 더 이상 제공되지 않습니다." });
   });
 
   // ==================== 자료실 (Documents) ====================
