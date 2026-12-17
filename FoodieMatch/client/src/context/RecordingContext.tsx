@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useRef, useCallback, useEffect } from 'react';
+import React, { createContext, useContext, useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { useLocation } from 'wouter';
 import type { AudioRecordingData } from '@/components/InlineAudioPanel';
 import { toast } from '@/hooks/use-toast';
@@ -1360,33 +1360,44 @@ export function RecordingProvider({ children }: { children: React.ReactNode }) {
     return success;
   }, [resumeRecording, toast]);
 
+  // Provider value는 useMemo로 안정화 — 매초 tickDuration이 바뀔 때 전체 하위 트리가
+  // 리렌더되던 문제 방지. 녹음 중일 때만 duration이 매초 갱신됨.
+  const effectiveDuration = state.status === 'recording' ? tickDuration : state.duration;
+  const contextValue = React.useMemo(
+    () => ({
+      state: { ...state, duration: effectiveDuration },
+      startRecording,
+      pauseRecording,
+      resumeRecording,
+      saveRecording,
+      discardRecording,
+      setCurrentTbmInfo,
+      currentTbmInfo,
+      canStartRecording,
+      lastSavedRecording,
+      clearLastSavedRecording,
+      // Legacy
+      stopRecording,
+      cancelRecording,
+      // 예기치 않은 종료 다이얼로그
+      unexpectedStopDialog,
+      dismissUnexpectedStopDialog,
+      resumeAfterUnexpectedStop,
+      // 업로드 진행률
+      uploadProgress,
+    }),
+    [
+      state, effectiveDuration,
+      startRecording, pauseRecording, resumeRecording, saveRecording, discardRecording,
+      setCurrentTbmInfo, currentTbmInfo, canStartRecording, lastSavedRecording, clearLastSavedRecording,
+      stopRecording, cancelRecording,
+      unexpectedStopDialog, dismissUnexpectedStopDialog, resumeAfterUnexpectedStop,
+      uploadProgress,
+    ]
+  );
+
   return (
-    <RecordingContext.Provider
-      value={{
-        // state.duration을 tickDuration으로 덮어 노출 — recording 중에도 매초 정확히 갱신
-        // (기존 setState({...prev, duration})는 큰 트리 리렌더 defer로 모바일에서 멈춤 발생)
-        state: { ...state, duration: state.status === 'recording' ? tickDuration : state.duration },
-        startRecording,
-        pauseRecording,
-        resumeRecording,
-        saveRecording,
-        discardRecording,
-        setCurrentTbmInfo,
-        currentTbmInfo,
-        canStartRecording,
-        lastSavedRecording,
-        clearLastSavedRecording,
-        // Legacy
-        stopRecording,
-        cancelRecording,
-        // 예기치 않은 종료 다이얼로그
-        unexpectedStopDialog,
-        dismissUnexpectedStopDialog,
-        resumeAfterUnexpectedStop,
-        // 업로드 진행률
-        uploadProgress,
-      }}
-    >
+    <RecordingContext.Provider value={contextValue}>
       {children}
     </RecordingContext.Provider>
   );
