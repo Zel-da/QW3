@@ -250,7 +250,7 @@ export default function RiskAssessmentDetailPage() {
           <TabsContent value="opinion"><SectionWorkerOpinions raId={id!} data={ra.workerOpinions || []} processes={processes} readOnly={isReadOnly} /></TabsContent>
           <TabsContent value="info"><SectionSafetyInfos raId={id!} infos={ra.safetyInfos || []} processes={processes} readOnly={isReadOnly} /></TabsContent>
           <TabsContent value="eval"><SectionEvaluations raId={id!} data={ra.evaluations || []} teams={teams} processes={processes} raSite={ra.site} raTeamId={ra.teamId} readOnly={isReadOnly} /></TabsContent>
-          <TabsContent value="imp"><SectionImprovements raId={id!} data={ra.improvements || []} evaluations={ra.evaluations || []} teams={teams} processes={processes} raSite={ra.site} readOnly={isReadOnly} /></TabsContent>
+          <TabsContent value="imp"><SectionImprovements raId={id!} data={ra.improvements || []} evaluations={ra.evaluations || []} teams={teams} processes={processes} raSite={ra.site} raTeamId={ra.teamId} readOnly={isReadOnly} /></TabsContent>
           <TabsContent value="feedback"><SectionEducation raId={id!} data={ra.feedbackEducation} teamMembers={teamMembers} readOnly={isReadOnly} endpoint="feedback-education" title="피드백교육" /></TabsContent>
         </Tabs>
       </main>
@@ -787,14 +787,21 @@ function SectionWorkerOpinions({ raId, data, processes, readOnly }: { raId: stri
   const qc = useQueryClient();
   const { toast } = useToast();
   const [items, setItems] = useState<any[]>([]);
-  useEffect(() => { setItems(data || []); }, [data]);
+  const [sectionSigs, setSectionSigs] = useState<any[]>([]);
+  useEffect(() => {
+    setItems(data || []);
+    const firstSig = (data || []).find((d: any) => Array.isArray(d.participantsSig) && d.participantsSig.length > 0)?.participantsSig;
+    setSectionSigs(Array.isArray(firstSig) ? firstSig : []);
+  }, [data]);
 
+  // B5: 섹션 참여자 서명을 모든 items에 복제해서 저장
+  const itemsWithSigs = items.map(it => ({ ...it, participantsSig: sectionSigs }));
   const saveMut = useMutation({
-    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/worker-opinions`, { items })).json(),
+    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/worker-opinions`, { items: itemsWithSigs })).json(),
     onSuccess: () => { toast({ title: '저장 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', raId] }); },
     onError: (e: any) => toast({ title: '저장 실패', description: e.message, variant: 'destructive' }),
   });
-  const autoSave = useAutoSave(items, () => apiRequest('PUT', `/api/risk-assessments/${raId}/worker-opinions`, { items }), { enabled: !readOnly });
+  const autoSave = useAutoSave({ items: itemsWithSigs, sectionSigs }, () => apiRequest('PUT', `/api/risk-assessments/${raId}/worker-opinions`, { items: itemsWithSigs }), { enabled: !readOnly });
 
   const update = (i: number, k: string, v: any) => setItems(items.map((x, idx) => idx === i ? { ...x, [k]: v } : x));
   const updateProcess = (i: number, pid: string) => {
@@ -867,6 +874,13 @@ function SectionWorkerOpinions({ raId, data, processes, readOnly }: { raId: stri
             </TableBody>
           </Table>
         </div>
+        {/* B5: 섹션 참여자 서명 */}
+        <ParticipantsSignatures
+          value={sectionSigs}
+          onChange={setSectionSigs}
+          disabled={readOnly}
+          label="근로자 의견·토론 참여자 서명"
+        />
         {!readOnly && <div className="pt-2 flex justify-end"><Button onClick={() => saveMut.mutate()} disabled={saveMut.isPending}><Save className="w-4 h-4 mr-1.5" />{saveMut.isPending ? '저장 중...' : '저장'}</Button></div>}
       </CardContent>
     </Card>
@@ -994,6 +1008,7 @@ function SectionSafetyInfo({ raId, infoId, data, processes, readOnly, onTitleCha
   const [processSteps, setProcessSteps] = useState<any[]>([]);
   // checklist 값: single은 string, multi는 string[]
   const [checklist, setChecklist] = useState<Record<string, string | string[]>>({});
+  const [participantsSig, setParticipantsSig] = useState<any[]>([]);  // B5
 
   useEffect(() => {
     setTitle(data?.title || '');
@@ -1002,20 +1017,20 @@ function SectionSafetyInfo({ raId, infoId, data, processes, readOnly, onTitleCha
     setWorkerCount(data?.workerCount != null ? String(data.workerCount) : '');
     setProcessSteps(Array.isArray(data?.processSteps) ? data.processSteps : []);
     setChecklist(data?.checklist && typeof data.checklist === 'object' ? data.checklist : {});
+    setParticipantsSig(Array.isArray(data?.participantsSig) ? data.participantsSig : []);
   }, [data]);
 
+  const payload = () => ({
+    title, rawMaterial, product, workerCount: workerCount || null, processSteps, checklist, participantsSig,
+  });
   const saveMut = useMutation({
-    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/safety-infos/${infoId}`, {
-      title, rawMaterial, product, workerCount: workerCount || null, processSteps, checklist,
-    })).json(),
+    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/safety-infos/${infoId}`, payload())).json(),
     onSuccess: () => { toast({ title: '저장 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', raId] }); },
     onError: (e: any) => toast({ title: '저장 실패', description: e.message, variant: 'destructive' }),
   });
   const autoSave = useAutoSave(
-    { title, rawMaterial, product, workerCount, processSteps, checklist },
-    () => apiRequest('PUT', `/api/risk-assessments/${raId}/safety-infos/${infoId}`, {
-      title, rawMaterial, product, workerCount: workerCount || null, processSteps, checklist,
-    }),
+    { title, rawMaterial, product, workerCount, processSteps, checklist, participantsSig },
+    () => apiRequest('PUT', `/api/risk-assessments/${raId}/safety-infos/${infoId}`, payload()),
     { enabled: !readOnly }
   );
 
@@ -1226,6 +1241,14 @@ function SectionSafetyInfo({ raId, infoId, data, processes, readOnly, onTitleCha
           </div>
         </div>
 
+        {/* B5: 조사표 참여자 서명 */}
+        <ParticipantsSignatures
+          value={participantsSig}
+          onChange={setParticipantsSig}
+          disabled={readOnly}
+          label="안전보건정보 조사 참여자 서명"
+        />
+
         {!readOnly && <div className="pt-2 flex justify-end"><Button onClick={() => saveMut.mutate()} disabled={saveMut.isPending}><Save className="w-4 h-4 mr-1.5" />{saveMut.isPending ? '저장 중...' : '저장'}</Button></div>}
     </div>
   );
@@ -1361,25 +1384,32 @@ function SectionEvaluations({ raId, data, teams, processes, raSite, raTeamId, re
 }
 
 // ───────── 5. 개선실행 ─────────
-function SectionImprovements({ raId, data, evaluations, teams, processes, raSite, readOnly }: { raId: string; data: any[]; evaluations: any[]; teams: any[]; processes: Array<{ id: number; name: string }>; raSite?: string; readOnly: boolean }) {
+function SectionImprovements({ raId, data, evaluations, teams, processes, raSite, raTeamId, readOnly }: { raId: string; data: any[]; evaluations: any[]; teams: any[]; processes: Array<{ id: number; name: string }>; raSite?: string; raTeamId?: number; readOnly: boolean }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [items, setItems] = useState<any[]>([]);
-  useEffect(() => { setItems(data || []); }, [data]);
+  const [sectionSigs, setSectionSigs] = useState<any[]>([]);
+  useEffect(() => {
+    setItems(data || []);
+    const firstSig = (data || []).find((d: any) => Array.isArray(d.participantsSig) && d.participantsSig.length > 0)?.participantsSig;
+    setSectionSigs(Array.isArray(firstSig) ? firstSig : []);
+  }, [data]);
 
+  const itemsWithSigs = items.map(it => ({ ...it, participantsSig: sectionSigs }));
   const saveMut = useMutation({
-    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/improvements`, { items })).json(),
+    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/improvements`, { items: itemsWithSigs })).json(),
     onSuccess: () => { toast({ title: '저장 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', raId] }); },
     onError: (e: any) => toast({ title: '저장 실패', description: e.message, variant: 'destructive' }),
   });
-  const autoSave = useAutoSave(items, () => apiRequest('PUT', `/api/risk-assessments/${raId}/improvements`, { items }), { enabled: !readOnly });
+  const autoSave = useAutoSave({ items: itemsWithSigs, sectionSigs }, () => apiRequest('PUT', `/api/risk-assessments/${raId}/improvements`, { items: itemsWithSigs }), { enabled: !readOnly });
 
   const update = (i: number, k: string, v: any) => setItems(items.map((x, idx) => idx === i ? { ...x, [k]: v } : x));
   const updateProcess = (i: number, pid: string) => {
     const p = processes.find(x => x.id === parseInt(pid));
     setItems(items.map((x, idx) => idx === i ? { ...x, processId: p?.id ?? null, processName: p?.name ?? x.processName } : x));
   };
-  const add = () => setItems([...items, { processId: null, processName: '', hazardFactor: '', reductionPlan: '', responsibleTeamId: null, responsibleName: '', actionResult: '진행중', improvedDate: null, beforePhotos: [], afterPhotos: [], remarks: '' }]);
+  // B3: 담당부서 자동 — 평가 생성 팀을 기본값으로
+  const add = () => setItems([...items, { processId: null, processName: '', hazardFactor: '', reductionPlan: '', responsibleTeamId: raTeamId || null, responsibleName: '', actionResult: '진행중', improvedDate: null, beforePhotos: [], afterPhotos: [], remarks: '' }]);
   const remove = (i: number) => setItems(items.filter((_, idx) => idx !== i));
   const fmtDate = (d: any) => d ? String(d).slice(0, 10) : '';
 
@@ -1501,6 +1531,13 @@ function SectionImprovements({ raId, data, evaluations, teams, processes, raSite
           </Card>
         ))}
         {items.length === 0 && <div className="text-center text-muted-foreground py-6">항목이 없습니다</div>}
+        {/* B5: 섹션 참여자 서명 */}
+        <ParticipantsSignatures
+          value={sectionSigs}
+          onChange={setSectionSigs}
+          disabled={readOnly}
+          label="개선실행 참여자 서명"
+        />
         {!readOnly && <div className="pt-2 flex justify-end"><Button onClick={() => saveMut.mutate()} disabled={saveMut.isPending}><Save className="w-4 h-4 mr-1.5" />{saveMut.isPending ? '저장 중...' : '저장'}</Button></div>}
       </CardContent>
     </Card>

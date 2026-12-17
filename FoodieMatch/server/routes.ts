@@ -3922,7 +3922,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           title,
           content,
           category: category || 'GENERAL',
-          authorId: req.session.user.id,
+          authorId: req.session.user!.id,
           imageUrl: imageUrl || null,
           attachmentUrl: attachmentUrl || null,
           attachmentName: attachmentName || null,
@@ -11726,6 +11726,7 @@ ${JSON.stringify(toolResults, null, 2)}
   // 섹션별 upsert
   app.put("/api/risk-assessments/:id/pre-education", requireAuth, async (req, res) => {
     try {
+      await assertEditableRA(req.params.id);
       const { conductedAt, attendees } = req.body;
       const existing = await prisma.rAPreEducation.findUnique({ where: { assessmentId: req.params.id } });
       const data = { conductedAt: conductedAt ? new Date(conductedAt) : null, attendees: attendees || [] };
@@ -11734,13 +11735,13 @@ ${JSON.stringify(toolResults, null, 2)}
         : await prisma.rAPreEducation.create({ data: { assessmentId: req.params.id, ...data } });
       res.json(result);
     } catch (error) {
-      console.error('Failed to save pre-education:', error);
-      res.status(500).json({ message: '저장 실패' });
+      return handleRAEditError(error, res, '저장 실패');
     }
   });
 
   app.put("/api/risk-assessments/:id/feedback-education", requireAuth, async (req, res) => {
     try {
+      await assertEditableRA(req.params.id);
       const { conductedAt, attendees } = req.body;
       const existing = await prisma.rAFeedbackEducation.findUnique({ where: { assessmentId: req.params.id } });
       const data = { conductedAt: conductedAt ? new Date(conductedAt) : null, attendees: attendees || [] };
@@ -11749,14 +11750,14 @@ ${JSON.stringify(toolResults, null, 2)}
         : await prisma.rAFeedbackEducation.create({ data: { assessmentId: req.params.id, ...data } });
       res.json(result);
     } catch (error) {
-      console.error('Failed to save feedback-education:', error);
-      res.status(500).json({ message: '저장 실패' });
+      return handleRAEditError(error, res, '저장 실패');
     }
   });
 
   // 안전보건정보 — 다중 조사표 CRUD
   app.post("/api/risk-assessments/:id/safety-infos", requireAuth, async (req, res) => {
     try {
+      await assertEditableRA(req.params.id);
       const { title } = req.body;
       const existingCount = await prisma.rASafetyInfo.count({ where: { assessmentId: req.params.id } });
       const info = await prisma.rASafetyInfo.create({
@@ -11770,14 +11771,14 @@ ${JSON.stringify(toolResults, null, 2)}
       });
       res.status(201).json(info);
     } catch (error) {
-      console.error('Failed to create safety-info:', error);
-      res.status(500).json({ message: '조사표 생성 실패' });
+      return handleRAEditError(error, res, '조사표 생성 실패');
     }
   });
 
   app.put("/api/risk-assessments/:id/safety-infos/:infoId", requireAuth, async (req, res) => {
     try {
-      const { title, rawMaterial, product, workerCount, processSteps, checklist } = req.body;
+      await assertEditableRA(req.params.id);
+      const { title, rawMaterial, product, workerCount, processSteps, checklist, participantsSig } = req.body;
       const data: any = {};
       if (title !== undefined) data.title = title || null;
       if (rawMaterial !== undefined) data.rawMaterial = rawMaterial || null;
@@ -11785,21 +11786,21 @@ ${JSON.stringify(toolResults, null, 2)}
       if (workerCount !== undefined) data.workerCount = workerCount != null && workerCount !== '' ? parseInt(workerCount) : null;
       if (processSteps !== undefined) data.processSteps = processSteps || [];
       if (checklist !== undefined) data.checklist = checklist || {};
+      if (participantsSig !== undefined) data.participantsSig = Array.isArray(participantsSig) ? participantsSig : [];  // B5
       const info = await prisma.rASafetyInfo.update({ where: { id: req.params.infoId }, data });
       res.json(info);
     } catch (error) {
-      console.error('Failed to update safety-info:', error);
-      res.status(500).json({ message: '저장 실패' });
+      return handleRAEditError(error, res, '저장 실패');
     }
   });
 
   app.delete("/api/risk-assessments/:id/safety-infos/:infoId", requireAuth, async (req, res) => {
     try {
+      await assertEditableRA(req.params.id);
       await prisma.rASafetyInfo.delete({ where: { id: req.params.infoId } });
       res.json({ message: '조사표 삭제됨' });
     } catch (error) {
-      console.error('Failed to delete safety-info:', error);
-      res.status(500).json({ message: '삭제 실패' });
+      return handleRAEditError(error, res, '삭제 실패');
     }
   });
 
