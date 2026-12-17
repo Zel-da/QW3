@@ -86,8 +86,12 @@ export default function InspectionGalleryPage() {
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
 
-  const { site, setSite } = useSite();
+  const { site, setSite, availableSites, initSiteFromUser } = useSite();
   const { user } = useAuth();
+  // 접근 가능한 현장으로 초기화 (서버도 본인 현장만 조회 허용)
+  useEffect(() => {
+    if (user) initSiteFromUser(user.site, (user as any).sites, user.role === 'ADMIN' || user.role === 'SAFETY_TEAM');
+  }, [user, initSiteFromUser]);
   const [selectedYear, setSelectedYear] = useState(currentYear);
   const [selectedMonth, setSelectedMonth] = useState(currentMonth);
   const [selectedTeamId, setSelectedTeamId] = useState<number | null>(null);
@@ -221,7 +225,7 @@ export default function InspectionGalleryPage() {
                     <SelectValue placeholder="현장 선택" />
                   </SelectTrigger>
                   <SelectContent className="max-h-[300px] overflow-y-auto scrollbar-visible">
-                    {SITES.map((s) => (
+                    {SITES.filter((s) => availableSites.includes(s)).map((s) => (
                       <SelectItem key={s} value={s}>
                         {s}
                       </SelectItem>

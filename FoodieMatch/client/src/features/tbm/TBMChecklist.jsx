@@ -909,7 +909,9 @@ const TBMChecklist = ({ reportForEdit, onFinishEditing, date, site }) => {
     setIsTranscribing(true);
     try {
       // 음성 파일을 Blob으로 가져오기
-      const response = await fetch(audioRecording.url);
+      // 비공개 R2(/r2/…)는 서버 경유로 받기
+      const audioUrl = audioRecording.url.startsWith('/r2/') ? `${audioRecording.url}?proxy=1` : audioRecording.url;
+      const response = await fetch(audioUrl, { credentials: 'include' });
       const blob = await response.blob();
 
       const formData = new FormData();

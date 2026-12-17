@@ -40,7 +40,9 @@ type RecordingState = 'idle' | 'recording' | 'recorded' | 'uploading';
 // 외부 URL에서 파일 다운로드 (CORS 우회)
 async function downloadFile(url: string, filename: string): Promise<void> {
   try {
-    const response = await fetch(url);
+    // 비공개 R2(/r2/…)는 서버 경유로 받기 (교차 출처 CORS 영향 없음)
+    const fetchUrl = url.startsWith('/r2/') ? `${url}${url.includes('?') ? '&' : '?'}proxy=1` : url;
+    const response = await fetch(fetchUrl, { credentials: 'include' });
     if (!response.ok) throw new Error('다운로드 실패');
     const blob = await response.blob();
     const blobUrl = URL.createObjectURL(blob);

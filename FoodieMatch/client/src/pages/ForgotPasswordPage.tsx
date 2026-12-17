@@ -121,17 +121,11 @@ export default function ForgotPasswordPage() {
             <CardContent className="p-8 text-center">
               <CheckCircle className={`w-16 h-16 mx-auto mb-4 ${emailSent ? 'text-green-500' : 'text-amber-500'}`} />
               <h2 className="text-xl font-semibold mb-2">
-                {activeTab === 'username' ? '아이디 찾기 결과' : '비밀번호 재설정 요청'}
+                {activeTab === 'username' ? '아이디 찾기 요청 완료' : '비밀번호 재설정 요청'}
               </h2>
               <p className="text-muted-foreground mb-4">{successMessage}</p>
 
-              {/* 아이디 찾기: 마스킹된 아이디 직접 표시 */}
-              {activeTab === 'username' && maskedUsername && (
-                <div className="bg-muted p-4 rounded-lg mb-4">
-                  <p className="text-sm text-muted-foreground mb-1">찾은 아이디</p>
-                  <p className="text-2xl font-bold tracking-wider">{maskedUsername}</p>
-                </div>
-              )}
+              {/* 아이디는 화면에 표시하지 않고 등록된 메일로만 발송 (계정 노출 방지) */}
 
               {/* 이메일 발송 실패 시 안내 */}
               {!emailSent && activeTab === 'password' && (

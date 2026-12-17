@@ -512,12 +512,17 @@ async function sendTBMReminders(bizDaysThreshold: number = 3) {
   for (const team of teams) {
     const lastReport = team.dailyReports[0];
 
-    // TBM을 한 번도 작성하지 않은 팀(미사용 팀)은 제외 — 매일 알림 폭주 방지
-    if (!lastReport) continue;
-    // 마지막 작성일이 cutoff 이후면 아직 N영업일 안 지남 → 스킵
-    if (lastReport.createdAt > cutoffDate) continue;
+    // TBM을 한 번도 작성하지 않은 팀: 매일 대신 매주 월요일에만 알림 (일수는 팀 생성일 기준)
+    if (!lastReport) {
+      if (today.getDay() !== 1) continue;
+      if (team.createdAt > cutoffDate) continue;  // 막 만든 팀은 유예
+    } else if (lastReport.createdAt > cutoffDate) {
+      // 마지막 작성일이 cutoff 이후면 아직 N영업일 안 지남 → 스킵
+      continue;
+    }
 
-    const daysOverdue = Math.floor((today.getTime() - lastReport.createdAt.getTime()) / (1000 * 60 * 60 * 24));
+    const since = lastReport ? lastReport.createdAt : team.createdAt;
+    const daysOverdue = Math.floor((today.getTime() - since.getTime()) / (1000 * 60 * 60 * 24));
 
     // 수신자: 팀 leaderId 팀장 + 소속 팀장 역할 사용자 (중복 제거)
     const recipients = new Map<string, any>();
@@ -541,7 +546,7 @@ async function sendTBMReminders(bizDaysThreshold: number = 3) {
     }
 
     if (recipients.size > 0) {
-      console.log(`  📧 ${team.name} - 마지막 작성: ${lastReport.createdAt.toLocaleDateString('ko-KR')}`);
+      console.log(`  📧 ${team.name} - 마지막 작성: ${lastReport ? lastReport.createdAt.toLocaleDateString('ko-KR') : '없음(주 1회 알림)'}`);
       sentCount++;
     }
   }

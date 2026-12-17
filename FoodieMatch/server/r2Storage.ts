@@ -5,7 +5,7 @@
  * 환경변수가 설정되어 있으면 R2를 사용하고, 없으면 로컬 스토리지를 사용합니다.
  */
 
-import { S3Client, PutObjectCommand, DeleteObjectCommand, CopyObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, DeleteObjectCommand, CopyObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import fs from 'fs';
 import path from 'path';
 
@@ -108,10 +108,8 @@ export async function uploadToStorage(
     // 로컬 임시 파일 삭제
     fs.unlinkSync(filePath);
 
-    // R2 public URL 반환
-    const url = R2_PUBLIC_URL
-      ? `${R2_PUBLIC_URL}/${key}`
-      : `https://${R2_BUCKET_NAME}.${R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${key}`;
+    // 비공개 버킷 대응: 공개 URL 대신 앱 경로(/r2/키) 반환 — 로그인 사용자만 서명 URL로 리다이렉트 받음
+    const url = `${R2_PROXY_PREFIX}${key}`;
 
     return { url, isR2: true, mimeType: resolvedMime };
   } else {
@@ -167,17 +165,14 @@ export async function deleteFromStorage(fileUrl: string, uploadDir: string): Pro
         return true;
       }
       return false;
-    } else if (isR2Enabled && s3Client && fileUrl.includes('r2.')) {
-      // R2 파일 삭제
-      const key = fileUrl.split('/uploads/')[1];
-      if (key) {
-        await s3Client.send(new DeleteObjectCommand({
-          Bucket: R2_BUCKET_NAME!,
-          Key: `uploads/${key}`,
-        }));
-        return true;
-      }
-      return false;
+    } else if (isR2Enabled && s3Client && r2KeyFromUrl(fileUrl)) {
+      // R2 파일 삭제 (/r2/키 또는 과거 공개 URL)
+      const key = r2KeyFromUrl(fileUrl)!;
+      await s3Client.send(new DeleteObjectCommand({
+        Bucket: R2_BUCKET_NAME!,
+        Key: key,
+      }));
+      return true;
     }
     return false;
   } catch (error) {
@@ -191,4 +186,46 @@ export async function deleteFromStorage(fileUrl: string, uploadDir: string): Pro
  */
 export function getStorageMode(): 'r2' | 'local' {
   return isR2Enabled ? 'r2' : 'local';
+}
+
+
+// ===== 비공개 R2 접근 =====
+export const R2_PROXY_PREFIX = '/r2/';
+
+/** 저장된 URL에서 R2 키 추출: "/r2/uploads/x" 또는 과거 공개 URL "https://pub-….r2.dev/uploads/x" */
+export function r2KeyFromUrl(fileUrl: string): string | null {
+  if (fileUrl.startsWith(R2_PROXY_PREFIX)) return decodeURIComponent(fileUrl.slice(R2_PROXY_PREFIX.length));
+  const m = fileUrl.match(/^https?:\/\/[^/]*r2\.(?:dev|cloudflarestorage\.com)\/(.+)$/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+/** 짧은 유효기간 서명 URL (기본 5분) */
+export async function getR2SignedUrl(key: string, expiresIn = 300): Promise<string | null> {
+  if (!isR2Enabled || !s3Client) return null;
+  const { getSignedUrl } = await import('@aws-sdk/s3-request-presigner');
+  return getSignedUrl(s3Client, new GetObjectCommand({ Bucket: R2_BUCKET_NAME!, Key: key }), { expiresIn });
+}
+
+/** 저장된 파일 URL을 서버에서 읽기 (엑셀 사진 삽입 등) — /r2/·공개 R2·외부 http·로컬 /uploads 모두 지원 */
+export async function readStoredFile(fileUrl: string, uploadDir: string): Promise<Buffer | null> {
+  try {
+    const key = r2KeyFromUrl(fileUrl);
+    if (key && isR2Enabled && s3Client) {
+      const out: any = await s3Client.send(new GetObjectCommand({ Bucket: R2_BUCKET_NAME!, Key: key }));
+      const bytes = await out.Body?.transformToByteArray?.();
+      return bytes ? Buffer.from(bytes) : null;
+    }
+    if (/^https?:\/\//.test(fileUrl)) {
+      const r = await fetch(fileUrl);
+      return r.ok ? Buffer.from(await r.arrayBuffer()) : null;
+    }
+    if (fileUrl.startsWith('/uploads/')) {
+      const filePath = path.join(uploadDir, path.basename(decodeURIComponent(fileUrl.replace('/uploads/', ''))));
+      return fs.existsSync(filePath) ? fs.readFileSync(filePath) : null;
+    }
+    return null;
+  } catch (e) {
+    console.error('readStoredFile 실패:', e);
+    return null;
+  }
 }

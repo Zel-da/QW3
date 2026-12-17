@@ -21,7 +21,7 @@ import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 // Email services are now dynamically imported where needed
 // 결재 이메일 템플릿은 DB 템플릿으로 전환됨 (APPROVAL_REQUEST, APPROVAL_APPROVED, APPROVAL_REJECTED)
 // R2 Storage for cloud deployment
-import { uploadToStorage, isR2Enabled, getStorageMode, updateR2ContentType, resolveMimeType } from "./r2Storage";
+import { uploadToStorage, isR2Enabled, getStorageMode, updateR2ContentType, resolveMimeType, getR2SignedUrl, readStoredFile, deleteFromStorage, r2KeyFromUrl } from "./r2Storage";
 import { SAFE_USER_SELECT } from "./lib/safeUserSelect";
 import { z } from "zod";
 
@@ -145,6 +145,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
     },
   }));
 
+  // 비공개 R2 파일 접근 — 로그인 사용자에게만 5분짜리 서명 URL로 리다이렉트
+  // (버킷 공개 접근을 끄면 링크만으로는 열람 불가)
+  app.get('/r2/*', async (req, res) => {
+    if (!req.session?.user) return res.status(401).json({ message: '인증이 필요합니다.' });
+    const key = decodeURIComponent((req.params as any)[0] || '');
+    if (!key || key.includes('..') || !key.startsWith('uploads/')) return res.status(400).json({ message: '잘못된 경로' });
+    try {
+      // ?proxy=1: 브라우저가 fetch로 받아야 하는 경우(녹음 다운로드·STT) 같은 출처로 직접 전달 — 버킷 CORS 무관
+      if (req.query.proxy === '1') {
+        const buf = await readStoredFile(`/r2/${key}`, path.join(__dirname, 'uploads'));
+        if (!buf) return res.status(404).json({ message: '파일을 찾을 수 없습니다.' });
+        res.setHeader('Content-Type', resolveMimeType(key));
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        return res.send(buf);
+      }
+      const signed = await getR2SignedUrl(key, 300);
+      if (!signed) return res.status(404).json({ message: '파일 저장소가 설정되지 않았습니다.' });
+      // 같은 사용자가 4분간은 리다이렉트를 재사용 (서명 만료 전)
+      res.setHeader('Cache-Control', 'private, max-age=240');
+      return res.redirect(302, signed);
+    } catch (e) {
+      console.error('[r2 redirect] 실패:', e);
+      return res.status(500).json({ message: '파일을 불러오지 못했습니다.' });
+    }
+  });
+
   // 첨부·이미지 URL 검증 — 업로드 경로(/uploads/…) 또는 http(s) 링크만 허용 (javascript: 등 스크립트 URL 차단)
   const isSafeFileUrl = (u: unknown): u is string =>
     typeof u === 'string' && ((u.startsWith('/') && !u.startsWith('//')) || /^https?:\/\//i.test(u));
@@ -153,6 +180,59 @@ export async function registerRoutes(app: Express): Promise<Server> {
     Array.isArray(arr) ? arr.filter((a: any) => a && isSafeFileUrl(a.url)) : undefined;
 
   const uploadDir = path.join(__dirname, 'uploads');
+
+  // ===== 현장 단위 조회 범위 =====
+  // ADMIN·SAFETY_TEAM은 전체. 그 외는 본인 현장(site + sites)만. 현장 정보 없는 계정은 기존처럼 전체(업무 중단 방지).
+  const viewerSites = (user: any): string[] | null => {
+    if (!user || ['ADMIN', 'SAFETY_TEAM'].includes(user.role)) return null;
+    const list = [user.site, ...(Array.isArray(user.sites) ? user.sites : String(user.sites || '').split(','))]
+      .map((x: any) => String(x || '').trim()).filter(Boolean);
+    return list.length ? Array.from(new Set(list)) : null;
+  };
+  const canViewSite = (user: any, site: string | null | undefined) => {
+    const sites = viewerSites(user);
+    return !sites || !site || sites.includes(site);
+  };
+
+  // ===== 업로드 파일 정리 (참조 확인 후 삭제) =====
+  // 삭제 대상 행에서 파일 URL을 모두 추출 → 삭제 후 DB 어디에도 남은 참조가 없을 때만 저장소에서 제거.
+  // TBM 다른 사이트 복사본·위험성평가 버전 스냅샷 등이 같은 파일을 공유하므로 참조 확인 필수.
+  const FILE_URL_RE = /(?:https?:\/\/[^"'\s\\]*r2\.dev\/uploads\/[^"'\s\\?#]+|\/r2\/uploads\/[^"'\s\\?#]+|\/uploads\/[^"'\s\\?#]+)/g;
+  const extractFileUrls = (obj: unknown): string[] =>
+    Array.from(new Set(JSON.stringify(obj ?? null).match(FILE_URL_RE) || []));
+  const REF_EXCLUDE_TABLES = new Set(['AuditLogs', 'AuditLog', 'EmailLogs', 'EmailLog', 'user_sessions', '_prisma_migrations']);
+  let fileRefSql: string | null = null;
+  const isFileReferenced = async (fileUrl: string): Promise<boolean> => {
+    // 같은 파일이 공개 URL·/r2/ 두 형태로 저장될 수 있어 파일명(uploads/ 뒤)으로 검색
+    const name = fileUrl.split('uploads/').pop();
+    if (!name || name.length < 8) return true;  // 판단 불가 → 보존
+    if (!fileRefSql) {
+      // 모든 텍스트·JSON 컬럼을 한 쿼리로 (파일당 1회 왕복)
+      const cols = await prisma.$queryRaw<any[]>`
+        SELECT table_name AS t, column_name AS c FROM information_schema.columns
+        WHERE table_schema='public' AND data_type IN ('text','character varying','json','jsonb')`;
+      const parts = cols
+        .filter(x => !REF_EXCLUDE_TABLES.has(x.t))
+        .map(x => `(SELECT 1 FROM "${String(x.t).replace(/"/g, '')}" WHERE "${String(x.c).replace(/"/g, '')}"::text LIKE $1 LIMIT 1)`);
+      fileRefSql = `SELECT 1 AS hit FROM (${parts.join(' UNION ALL ')}) q LIMIT 1`;
+    }
+    const r = await prisma.$queryRawUnsafe<any[]>(fileRefSql, `%uploads/${name}%`);
+    return r.length > 0;
+  };
+  const cleanupUnreferencedFiles = (urls: string[]) => {
+    if (!urls.length) return;
+    setImmediate(async () => {
+      for (const u of urls) {
+        try {
+          if (await isFileReferenced(u)) continue;
+          const ok = await deleteFromStorage(u, uploadDir);
+          if (ok) console.log(`[파일 정리] 삭제: ${u}`);
+        } catch (e) {
+          console.error('[파일 정리] 실패:', u, e);
+        }
+      }
+    });
+  };
   if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
   }
@@ -725,8 +805,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // 보안상 사용자 존재 여부와 무관하게 동일한 응답
       if (!user || !user.email) {
         // 약간의 딜레이를 주어 타이밍 공격 방지
-        await new Promise(resolve => setTimeout(resolve, 500));
-        return res.json({ message: "등록된 이메일이 있다면 비밀번호 재설정 링크가 발송됩니다" });
+        await new Promise(resolve => setTimeout(resolve, 300 + Math.floor(Math.random() * 300)));
+        return res.json({ message: "등록된 계정이라면 비밀번호 재설정 링크를 메일로 보냈습니다. 몇 분 안에 메일이 오지 않으면 관리자에게 비밀번호 초기화를 요청하세요.", emailSent: true });
       }
 
       // 기존 미사용 토큰 만료 처리
@@ -767,12 +847,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         console.error('비밀번호 재설정 이메일 발송 실패:', emailError);
       }
 
-      res.json({
-        message: emailSent
-          ? "비밀번호 재설정 링크가 이메일로 발송되었습니다."
-          : "이메일 발송에 실패했습니다. 관리자에게 비밀번호 초기화를 요청해주세요.",
-        emailSent,
-      });
+      // 계정 존재·메일 발송 성공 여부와 무관하게 같은 응답 (계정 존재 여부 노출 방지)
+      res.json({ message: "등록된 계정이라면 비밀번호 재설정 링크를 메일로 보냈습니다. 몇 분 안에 메일이 오지 않으면 관리자에게 비밀번호 초기화를 요청하세요.", emailSent: true });
     } catch (error) {
       console.error('비밀번호 찾기 오류:', error);
       res.status(500).json({ message: "비밀번호 찾기 요청 중 오류가 발생했습니다" });
@@ -879,43 +955,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
 
       // 보안상 사용자 존재 여부와 무관하게 동일한 응답
-      if (!user) {
-        await new Promise(resolve => setTimeout(resolve, 500));
-        return res.json({ message: "등록된 이메일이 있다면 아이디 정보가 발송됩니다" });
-      }
-
-      // 아이디 마스킹 (앞 3자리만 표시)
-      const maskedUsername = user.username.length > 3
-        ? user.username.substring(0, 3) + '*'.repeat(user.username.length - 3)
-        : user.username;
-
-      // 이메일 발송 시도 (실패해도 마스킹된 아이디는 화면에 표시)
-      let emailSent = false;
-      try {
-        const { sendEmailByType } = await import('./simpleEmailService');
+      // 등록 여부와 무관하게 같은 응답 (이메일 등록 여부·아이디 일부가 노출되던 문제)
+      // 아이디는 화면에 표시하지 않고 등록된 메일로만 발송 (백그라운드)
+      if (user) {
         const loginUrl = `${process.env.BASE_URL || `${req.protocol}://${req.get('host')}`}/login`;
-        const emailResult = await sendEmailByType('FIND_USERNAME', email, user.id, {
-          USER_NAME: user.name || '회원',
-          USERNAME: user.username,
-          LOGIN_URL: loginUrl,
-        });
-        emailSent = emailResult?.success === true;
-        if (emailSent) {
-          console.log(`아이디 찾기 이메일 발송: ${email}`);
-        } else {
-          console.error(`아이디 찾기 이메일 발송 실패: ${emailResult?.error}`);
-        }
-      } catch (emailError) {
-        console.error('아이디 찾기 이메일 발송 실패:', emailError);
+        import('./simpleEmailService').then(({ sendEmailByType }) =>
+          sendEmailByType('FIND_USERNAME', email, user.id, {
+            USER_NAME: user.name || '회원',
+            USERNAME: user.username,
+            LOGIN_URL: loginUrl,
+          })
+        ).then((r: any) => {
+          if (r?.success !== true) console.error(`아이디 찾기 이메일 발송 실패: ${r?.error}`);
+        }).catch((e) => console.error('아이디 찾기 이메일 발송 실패:', e));
       }
-
-      res.json({
-        message: emailSent
-          ? "아이디 정보를 이메일로 발송했습니다."
-          : "아이디를 찾았습니다. (이메일 발송은 실패했습니다)",
-        maskedUsername,
-        emailSent,
-      });
+      await new Promise(resolve => setTimeout(resolve, 300 + Math.floor(Math.random() * 300)));  // 응답 시간으로 존재 여부 추측 방지
+      res.json({ message: "등록된 이메일이라면 아이디 정보를 메일로 보냈습니다. 몇 분 안에 메일이 오지 않으면 관리자에게 문의하세요.", emailSent: true });
     } catch (error) {
       console.error('아이디 찾기 오류:', error);
       res.status(500).json({ message: "아이디 찾기 요청 중 오류가 발생했습니다" });
@@ -2446,6 +2501,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (teamId) where.teamId = parseInt(teamId as string);
       if (year) where.year = parseInt(year as string);
       if (month) where.month = parseInt(month as string);
+      const vSitesList = viewerSites(req.session.user);
+      if (vSitesList) where.team = { site: { in: vSitesList } };  // 본인 현장만
 
       const inspections = await prisma.safetyInspection.findMany({
         where,
@@ -2483,6 +2540,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (!inspection) {
         return res.status(404).json({ message: "안전점검 기록을 찾을 수 없습니다" });
+      }
+      if (!canViewSite(req.session.user, inspection.team?.site)) {
+        return res.status(403).json({ message: "다른 현장의 점검 기록은 볼 수 없습니다" });
       }
 
       res.json(inspection);
@@ -4328,6 +4388,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // 기존 첨부 삭제 + 수정을 한 트랜잭션으로 (수정 실패 시 첨부만 사라지던 문제)
       const cleanAtt = safeAttachments(attachments);
+      const oldAttachments = await prisma.attachment.findMany({ where: { noticeId: req.params.noticeId }, select: { url: true } });
       const updatedNotice = await prisma.$transaction(async (tx) => {
       await tx.attachment.deleteMany({
         where: { noticeId: req.params.noticeId }
@@ -4357,6 +4418,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         include: { attachments: true }
       });
       });
+      cleanupUnreferencedFiles(extractFileUrls(oldAttachments));  // 빠진 첨부만 실제 삭제 (다시 첨부된 건 참조 남아 보존)
       res.json(updatedNotice);
     } catch (error) {
       console.error('Failed to update notice:', error);
@@ -4372,7 +4434,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // 공지사항 조회
       const notice = await prisma.notice.findUnique({
-        where: { id: req.params.noticeId }
+        where: { id: req.params.noticeId },
+        include: { attachments: true, comments: { include: { attachments: true } } },
       });
 
       if (!notice) {
@@ -4385,6 +4448,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       await prisma.notice.delete({ where: { id: req.params.noticeId } });
+      cleanupUnreferencedFiles(extractFileUrls(notice));  // 첨부·댓글 첨부 파일 정리
       res.status(204).send();
     } catch (error) {
       console.error('Failed to delete notice:', error);
@@ -4486,7 +4550,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // 댓글 조회
       const comment = await prisma.comment.findUnique({
-        where: { id: commentId }
+        where: { id: commentId },
+        include: { attachments: true },
       });
 
       if (!comment) {
@@ -4503,6 +4568,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         where: { id: commentId }
       });
 
+      cleanupUnreferencedFiles(extractFileUrls(comment));
       res.json({ message: "댓글이 삭제되었습니다." });
     } catch (error) {
       console.error('Failed to delete comment:', error);
@@ -6733,15 +6799,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
               try {
                 let imageBuffer: Buffer | null = null;
 
-                if (tbmPhotoUrl.startsWith('http')) {
-                  // R2 등 외부 URL → HTTP로 다운로드
+                if (tbmPhotoUrl.startsWith('http') || tbmPhotoUrl.startsWith('/r2/')) {
+                  // R2(비공개 포함)·외부 URL → 저장소에서 직접 읽기
                   console.log(`    📸 ${entry.label} TBM 사진 다운로드 (R2): ${tbmPhotoUrl}`);
-                  const imgResponse = await fetch(tbmPhotoUrl);
-                  if (imgResponse.ok) {
-                    imageBuffer = Buffer.from(await imgResponse.arrayBuffer());
-                  } else {
-                    console.error(`    ❌ R2 다운로드 실패: ${imgResponse.status}`);
-                  }
+                  imageBuffer = await readStoredFile(tbmPhotoUrl, uploadDir);
+                  if (!imageBuffer) console.error(`    ❌ R2 다운로드 실패: ${tbmPhotoUrl}`);
                 } else {
                   // 로컬 파일
                   const fullPath = validateFilePath(tbmPhotoUrl);
@@ -7492,7 +7554,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // 작성자 본인 또는 ADMIN만 삭제 가능
       const existingReport = await prisma.dailyReport.findUnique({
         where: { id: parsedId },
-        include: { reportDetails: { take: 1, select: { authorId: true } } }
+        include: { reportDetails: { select: { authorId: true, attachments: { select: { url: true } } } } }
       });
 
       if (!existingReport) {
@@ -7513,6 +7575,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       await prisma.dailyReport.delete({ where: { id: parsedId } });
+      cleanupUnreferencedFiles(extractFileUrls(existingReport));  // 사진·녹음(remarks JSON) 정리 — 다른 사이트 복사본이 쓰면 보존
       res.status(204).send();
     } catch (error) { res.status(500).json({ message: "Failed to delete report" }); }
   });
@@ -7878,7 +7941,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Admin-only: Delete course
   app.delete("/api/courses/:courseId", requireAuth, requireRole('ADMIN'), async (req, res) => {
     try {
+      const before = await prisma.course.findUnique({ where: { id: req.params.courseId }, include: { attachments: true } });
       await prisma.course.delete({ where: { id: req.params.courseId } });
+      cleanupUnreferencedFiles(extractFileUrls(before));
       res.status(204).send();
     } catch (error) { res.status(500).json({ message: "Failed to delete course" }); }
   });
@@ -8592,6 +8657,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/safety-inspections/by-period/:teamId/:year/:month', requireAuth, async (req, res) => {
     try {
       const { teamId, year, month } = req.params;
+      const periodTeam = await prisma.team.findUnique({ where: { id: parseInt(teamId) }, select: { site: true } });
+      if (!canViewSite(req.session.user, periodTeam?.site)) {
+        return res.status(403).json({ message: "다른 현장의 점검 기록은 볼 수 없습니다" });
+      }
 
       const inspection = await prisma.safetyInspection.findUnique({
         where: {
@@ -8667,6 +8736,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const normalized = Array.from(byName.values());
 
+      // 교체되는 기존 항목 사진 (저장 후 더 이상 참조 안 되는 파일 정리용)
+      const replacedItems = await prisma.inspectionItem.findMany({
+        where: {
+          inspection: { teamId: teamIdNum, year: yearNum, month: monthNum },
+          equipmentName: { in: normalized.map(i => i.equipmentName) },
+        },
+        select: { photos: true },
+      });
       const inspection = await prisma.$transaction(async (tx) => {
         // 팀·연·월 고유 — upsert로 동시 첫 저장도 1건만
         const base = await tx.safetyInspection.upsert({
@@ -8690,6 +8767,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }, { timeout: 30000 });
 
+      cleanupUnreferencedFiles(extractFileUrls(replacedItems));
       res.json(inspection);
     } catch (error) {
       console.error('Error creating/updating safety inspection:', error);
@@ -8743,6 +8821,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (month) {
         where.month = parseInt(month as string);
+      }
+      // 본인 현장만 (요청 현장이 범위 밖이면 빈 결과)
+      const vSitesGallery = viewerSites(req.session.user);
+      if (vSitesGallery) {
+        where.team = { ...(where.team || {}), site: where.team?.site ? (vSitesGallery.includes(where.team.site) ? where.team.site : '__none__') : { in: vSitesGallery } };
       }
 
       const inspections = await prisma.safetyInspection.findMany({
@@ -9114,6 +9197,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         where: { id: parseInt(factoryId) }
       });
       const isAsan = factory?.code === 'ASAN';
+      const factorySite = factory?.code === 'ASAN' ? '아산' : factory?.code === 'HWASEONG' ? '화성' : null;
+      if (!canViewSite(req.session.user, factorySite)) {
+        return res.status(403).json({ message: "다른 현장의 점검 현황은 볼 수 없습니다" });
+      }
 
       // Get teams in the factory (아산은 필터링, 화성은 전체, 안전환경보건팀은 항상 제외)
       const teams = await prisma.team.findMany({
@@ -11334,6 +11421,12 @@ ${JSON.stringify(toolResults, null, 2)}
       // folderId='null' → 폴더 미지정(루트), 숫자 → 해당 폴더, 미지정 → 전체
       if (folderId === 'null') where.folderId = null;
       else if (folderId !== undefined && folderId !== '') where.folderId = parseInt(folderId as string);
+      // 공용(현장 미지정) + 본인 현장 자료만
+      const vSitesDoc = viewerSites(req.session.user);
+      if (vSitesDoc) {
+        const scope = { OR: [{ site: null }, { site: { in: vSitesDoc } }] };
+        where.AND = [...(where.AND || []), scope];
+      }
 
       const documents = await prisma.document.findMany({
         where,
@@ -11359,6 +11452,7 @@ ${JSON.stringify(toolResults, null, 2)}
         include: { author: { select: { id: true, name: true, username: true } } },
       });
       if (!doc) return res.status(404).json({ message: "자료를 찾을 수 없습니다" });
+      if (!canViewSite(req.session.user, doc.site)) return res.status(403).json({ message: "다른 현장 자료는 볼 수 없습니다" });
       res.json(doc);
     } catch (error) {
       res.status(500).json({ message: "자료 조회 실패" });
@@ -11435,7 +11529,7 @@ ${JSON.stringify(toolResults, null, 2)}
 
       const doc = await prisma.document.findUnique({
         where: { id },
-        select: { authorId: true },
+        select: { authorId: true, fileUrl: true },
       });
       if (!doc) {
         return res.status(404).json({ message: "자료를 찾을 수 없습니다" });
@@ -11448,6 +11542,7 @@ ${JSON.stringify(toolResults, null, 2)}
       }
 
       await prisma.document.delete({ where: { id } });
+      cleanupUnreferencedFiles(extractFileUrls(doc));
       res.json({ message: "삭제되었습니다" });
     } catch (error) {
       console.error("Failed to delete document:", error);
@@ -11466,6 +11561,9 @@ ${JSON.stringify(toolResults, null, 2)}
       // parentId 지원: 'null' → 루트, 숫자 → 해당 폴더의 자식, 미지정 → 전체
       if (parentId === 'null') where.parentId = null;
       else if (parentId !== undefined && parentId !== '') where.parentId = parseInt(parentId as string);
+      // 공용(현장 미지정) + 본인 현장 폴더만
+      const vSitesFolder = viewerSites(req.session.user);
+      if (vSitesFolder) where.AND = [{ OR: [{ site: null }, { site: { in: vSitesFolder } }] }];
 
       const folders = await prisma.documentFolder.findMany({
         where,
@@ -11980,7 +12078,9 @@ ${JSON.stringify(toolResults, null, 2)}
     try {
       const user = req.session.user!;
       if (!canCreatePotentialRisk(user.role)) return res.status(403).json({ message: '삭제 권한이 없습니다' });
+      const before = await prisma.potentialRisk.findUnique({ where: { id: req.params.id }, select: { sitePhotos: true, improvementPhotos: true } });
       await prisma.potentialRisk.delete({ where: { id: req.params.id } });
+      cleanupUnreferencedFiles(extractFileUrls(before));
       res.json({ message: '삭제되었습니다' });
     } catch (error) {
       console.error('Failed to delete potential-risk:', error);
@@ -12083,6 +12183,9 @@ ${JSON.stringify(toolResults, null, 2)}
       if (teamId) where.teamId = parseInt(teamId as string);
       if (status) where.status = status as string;
       if (processId) where.processId = parseInt(processId as string);
+      // 현장 범위 제한 (다른 현장 평가 목록 노출 방지)
+      const vSites = viewerSites(req.session.user);
+      if (vSites) where.site = site ? (vSites.includes(site as string) ? site : '__none__') : { in: vSites };
       const list = await prisma.riskAssessment.findMany({
         where,
         orderBy: { createdAt: 'desc' },
@@ -12128,6 +12231,7 @@ ${JSON.stringify(toolResults, null, 2)}
         },
       });
       if (!ra) return res.status(404).json({ message: '평가를 찾을 수 없습니다' });
+      if (!canViewSite(req.session.user, ra.site)) return res.status(403).json({ message: '다른 현장의 평가는 볼 수 없습니다' });
       res.json(ra);
     } catch (error) {
       console.error('Failed to get risk-assessment:', error);
@@ -12180,6 +12284,7 @@ ${JSON.stringify(toolResults, null, 2)}
   app.delete("/api/risk-assessments/:id", requireAuth, requireRole('ADMIN', 'SAFETY_TEAM'), async (req, res) => {
     const id = req.params.id;
     try {
+      const beforeFiles = await prisma.rAImprovement.findMany({ where: { assessmentId: id }, select: { beforePhotos: true, afterPhotos: true } });
       // 명시적 트랜잭션으로 자식 레코드 먼저 삭제 — Prisma Cascade가
       // 어떤 이유로 걸리지 않더라도 안전하게 삭제되도록 보장.
       await prisma.$transaction(async (tx) => {
@@ -12192,6 +12297,7 @@ ${JSON.stringify(toolResults, null, 2)}
         await tx.rASafetyInfo.deleteMany({ where: { assessmentId: id } });
         await tx.riskAssessment.delete({ where: { id } });
       });
+      cleanupUnreferencedFiles(extractFileUrls(beforeFiles));
       res.json({ message: '삭제되었습니다' });
     } catch (error: any) {
       console.error('Failed to delete risk-assessment:', error?.code, error?.message, error);
@@ -12779,6 +12885,7 @@ ${JSON.stringify(toolResults, null, 2)}
         },
       });
       if (!ra) return res.status(404).json({ message: '평가를 찾을 수 없습니다' });
+      if (!canViewSite(req.session.user, ra.site)) return res.status(403).json({ message: '다른 현장의 평가는 볼 수 없습니다' });
 
       const wb = new (ExcelJS as any).Workbook();
       const siteBranch = ra.site;
