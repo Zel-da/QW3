@@ -2737,22 +2737,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "이미 처리된 결재입니다" });
       }
 
-      const updated = await prisma.approvalRequest.update({
-        where: { id },
-        data: {
-          status: 'APPROVED',
-          approvedAt: new Date(),
-          executiveSignature: signature || null  // 서명 이미지 저장
-        },
-        include: {
-          requester: { select: SAFE_USER_SELECT },
-          approver: { select: SAFE_USER_SELECT },
-          monthlyReport: {
-            include: {
-              team: true
-            }
-          }
-        }
+      // ApprovalRequest 상태와 MonthlyApproval.status/approvedAt을 원자적으로 업데이트
+      // (이전엔 AR만 바뀌고 MA는 그대로여서 UI/통계 불일치 발생)
+      const updated = await prisma.$transaction(async (tx) => {
+        const ar = await tx.approvalRequest.update({
+          where: { id },
+          data: {
+            status: 'APPROVED',
+            approvedAt: new Date(),
+            executiveSignature: signature || null,
+          },
+          include: {
+            requester: { select: SAFE_USER_SELECT },
+            approver: { select: SAFE_USER_SELECT },
+            monthlyReport: { include: { team: true } },
+          },
+        });
+        await tx.monthlyApproval.update({
+          where: { id: approval.reportId },
+          data: { status: 'APPROVED', approvedAt: ar.approvedAt, approverId: userId },
+        });
+        return ar;
       });
 
       // 승인 알림 이메일 발송 (DB 템플릿 사용)
@@ -2804,20 +2809,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "이미 처리된 결재입니다" });
       }
 
-      const updated = await prisma.approvalRequest.update({
-        where: { id },
-        data: {
-          status: 'REJECTED',
-          approvedAt: new Date(),
-          rejectionReason: rejectionReason || '승인 거부'
-        },
-        include: {
-          requester: { select: SAFE_USER_SELECT },
-          approver: { select: SAFE_USER_SELECT },
-          monthlyReport: {
-            include: { team: true }
-          }
-        }
+      // 반려도 AR·MA 원자적 업데이트. MA는 DRAFT로 되돌려 재요청 가능하게.
+      const updated = await prisma.$transaction(async (tx) => {
+        const ar = await tx.approvalRequest.update({
+          where: { id },
+          data: {
+            status: 'REJECTED',
+            approvedAt: new Date(),
+            rejectionReason: rejectionReason || '승인 거부',
+          },
+          include: {
+            requester: { select: SAFE_USER_SELECT },
+            approver: { select: SAFE_USER_SELECT },
+            monthlyReport: { include: { team: true } },
+          },
+        });
+        await tx.monthlyApproval.update({
+          where: { id: approval.reportId },
+          data: { status: 'DRAFT', approvedAt: null },
+        });
+        return ar;
       });
 
       // 요청자에게 반려 알림 이메일 발송
@@ -7683,26 +7694,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
 
         if (!existingCert) {
-          // 수료증 번호 생성: CERT-YYYYMMDD-courseId-index
+          // 수료증 번호 생성: CERT-YYYYMMDD-courseId8-RANDOM6
+          // 이전엔 count+1로 index를 매겨 동시 요청 시 동일 certificateNumber 중복 생성 가능했음.
+          // crypto 랜덤 6자리로 교체 (36^6 ≈ 2.1B 조합) → 충돌 확률 극히 낮음.
           const today = new Date();
           const dateStr = `${today.getFullYear()}${String(today.getMonth()+1).padStart(2,'0')}${String(today.getDate()).padStart(2,'0')}`;
-
-          // 오늘 발급된 수료증 수 조회하여 index 생성
-          const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-          const todayEnd = new Date(todayStart);
-          todayEnd.setDate(todayEnd.getDate() + 1);
-
-          const todayCertCount = await prisma.certificate.count({
-            where: {
-              issuedAt: {
-                gte: todayStart,
-                lt: todayEnd
-              }
-            }
-          });
-
-          const index = String(todayCertCount + 1).padStart(3, '0');
-          const certificateNumber = `CERT-${dateStr}-${courseId.slice(0, 8)}-${index}`;
+          const randomSuffix = crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 6);
+          const certificateNumber = `CERT-${dateStr}-${courseId.slice(0, 8)}-${randomSuffix}`;
 
           // 수료증 생성
           certificate = await prisma.certificate.create({
