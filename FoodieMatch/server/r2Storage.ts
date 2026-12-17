@@ -108,8 +108,10 @@ export async function uploadToStorage(
     // 로컬 임시 파일 삭제
     fs.unlinkSync(filePath);
 
-    // 비공개 버킷 대응: 공개 URL 대신 앱 경로(/r2/키) 반환 — 로그인 사용자만 서명 URL로 리다이렉트 받음
-    const url = `${R2_PROXY_PREFIX}${key}`;
+    // TODO(비공개 전환): /r2/ 경로 리다이렉트가 운영에서 이미지 표시 실패 → 원인 확인 전까지 공개 URL 유지
+    const url = R2_PUBLIC_URL
+      ? `${R2_PUBLIC_URL}/${key}`
+      : `https://${R2_BUCKET_NAME}.${R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${key}`;
 
     return { url, isR2: true, mimeType: resolvedMime };
   } else {
