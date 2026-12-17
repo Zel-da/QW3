@@ -1703,6 +1703,93 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // 비활성화 미리보기 — 영향 범위 계산 (UI 안내 모달에 표시)
+  app.get("/api/teams/:teamId/deactivate-preview", requireAuth, requireRole('ADMIN'), async (req, res) => {
+    try {
+      const teamIdNum = parseInt(req.params.teamId);
+      if (isNaN(teamIdNum)) return res.status(400).json({ message: "Invalid team ID" });
+
+      const team = await prisma.team.findUnique({
+        where: { id: teamIdNum },
+        select: { id: true, name: true, site: true, isActive: true, leaderId: true, approverId: true },
+      });
+      if (!team) return res.status(404).json({ message: "팀을 찾을 수 없습니다." });
+
+      const [reportCount, approvalCount, pendingApprovalCount, memberCount, teamMemberCount] = await Promise.all([
+        prisma.dailyReport.count({ where: { teamId: teamIdNum } }),
+        prisma.monthlyApproval.count({ where: { teamId: teamIdNum } }),
+        prisma.approvalRequest.count({ where: { monthlyReport: { teamId: teamIdNum }, status: 'PENDING' } }),
+        prisma.user.count({ where: { teamId: teamIdNum } }),
+        prisma.teamMember.count({ where: { teamId: teamIdNum, isActive: true } }),
+      ]);
+
+      res.json({
+        team,
+        reportCount,
+        approvalCount,
+        pendingApprovalCount,
+        memberCount,
+        teamMemberCount,
+      });
+    } catch (error) {
+      console.error('Failed to preview deactivate:', error);
+      res.status(500).json({ message: "미리보기 조회 실패" });
+    }
+  });
+
+  // 팀 비활성화 — 그 시점 팀 이름을 모든 과거 TBM·월별결재에 스냅샷 저장 + isActive=false
+  app.put("/api/teams/:teamId/deactivate", requireAuth, requireRole('ADMIN'), async (req, res) => {
+    try {
+      const teamIdNum = parseInt(req.params.teamId);
+      if (isNaN(teamIdNum)) return res.status(400).json({ message: "Invalid team ID" });
+
+      const team = await prisma.team.findUnique({ where: { id: teamIdNum } });
+      if (!team) return res.status(404).json({ message: "팀을 찾을 수 없습니다." });
+      if (!team.isActive) return res.status(400).json({ message: "이미 비활성 상태입니다." });
+
+      const result = await prisma.$transaction(async (tx) => {
+        // 스냅샷이 없는 DailyReport 전체에 현재 team.name 저장
+        const reports = await tx.dailyReport.updateMany({
+          where: { teamId: teamIdNum, teamNameSnapshot: null },
+          data: { teamNameSnapshot: team.name },
+        });
+        // 스냅샷이 없는 MonthlyApproval 전체에 현재 team.name 저장
+        const approvals = await tx.monthlyApproval.updateMany({
+          where: { teamId: teamIdNum, teamNameSnapshot: null },
+          data: { teamNameSnapshot: team.name },
+        });
+        // 팀 비활성화
+        await tx.team.update({ where: { id: teamIdNum }, data: { isActive: false } });
+        // AuditLog
+        await tx.auditLog.create({
+          data: {
+            action: 'UPDATE',
+            entityType: 'TEAM',
+            entityId: String(teamIdNum),
+            userId: req.session.user!.id,
+            newValue: {
+              deactivated: true,
+              teamName: team.name,
+              snapshottedReports: reports.count,
+              snapshottedApprovals: approvals.count,
+            } as any,
+            ipAddress: req.ip,
+            userAgent: req.get('user-agent'),
+          },
+        });
+        return { snapshottedReports: reports.count, snapshottedApprovals: approvals.count };
+      });
+
+      res.json({
+        message: `${team.name} 비활성화 완료. 과거 TBM ${result.snapshottedReports}건·결재 ${result.snapshottedApprovals}건에 팀 이름 스냅샷 저장됨.`,
+        ...result,
+      });
+    } catch (error) {
+      console.error('Failed to deactivate team:', error);
+      res.status(500).json({ message: "팀 비활성화에 실패했습니다." });
+    }
+  });
+
   app.get("/api/teams/:teamId/template", requireAuth, async (req, res) => {
     try {
       const teamIdNum = parseInt(req.params.teamId);

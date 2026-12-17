@@ -396,6 +396,7 @@ model DailyReport {
   updatedAt        DateTime          @updatedAt
   site             String?
   shift            String? // 'day' | 'night' (열처리팀 교대근무용)
+  teamNameSnapshot String? // 팀 비활성화 시점의 팀 이름 스냅샷 (과거 보고서 조회 시 사용)
   team             Team              @relation(fields: [teamId], references: [id], onDelete: NoAction)
   reportDetails    ReportDetail[]
   reportSignatures ReportSignature[]
@@ -457,6 +458,7 @@ model MonthlyApproval {
   approverId      String?
   submittedAt     DateTime?
   approvedAt      DateTime?
+  teamNameSnapshot String?         // 팀 비활성화 시점의 팀 이름 스냅샷 (과거 결재 조회 시 사용)
   team            Team             @relation(fields: [teamId], references: [id])
   approver        User?            @relation("Approver", fields: [approverId], references: [id], onDelete: SetNull)
   approvalRequest ApprovalRequest? // 신규: 결재 요청

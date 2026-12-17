@@ -95,8 +95,24 @@ const updateTeam = async ({ teamId, name, site, departmentId }: { teamId: number
   return res.json();
 };
 
+// 팀 비활성화 — 그 시점 팀 이름을 과거 TBM·월별결재에 스냅샷 저장 후 isActive=false
+// (DELETE 기존 엔드포인트는 호환성 유지 위해 보존, 신규 플로우는 /deactivate 사용)
 const deleteTeam = async (teamId: number) => {
-  await apiRequest('DELETE', `/api/teams/${teamId}`);
+  const res = await apiRequest('PUT', `/api/teams/${teamId}/deactivate`);
+  return res.json();
+};
+
+const fetchDeactivatePreview = async (teamId: number) => {
+  const res = await fetch(`/api/teams/${teamId}/deactivate-preview`, { credentials: 'include' });
+  if (!res.ok) throw new Error('미리보기 조회 실패');
+  return res.json() as Promise<{
+    team: { id: number; name: string; site: string | null; isActive: boolean };
+    reportCount: number;
+    approvalCount: number;
+    pendingApprovalCount: number;
+    memberCount: number;
+    teamMemberCount: number;
+  }>;
 };
 
 const addUserToTeam = async ({ teamId, userId }: { teamId: number; userId: string }) => {
@@ -496,9 +512,31 @@ export default function TeamManagementPage() {
 
   const handleDeleteTeam = async () => {
     if (!selectedTeamId || !teamData) return;
+    // 영향 미리보기 — 과거 데이터 건수 안내
+    let preview;
+    try {
+      preview = await fetchDeactivatePreview(selectedTeamId);
+    } catch {
+      preview = null;
+    }
+    const detailLines = preview
+      ? [
+          `과거 TBM: ${preview.reportCount}건 — 팀 이름 "${preview.team.name}" 스냅샷으로 보존`,
+          `과거 월별결재: ${preview.approvalCount}건 (대기 중 ${preview.pendingApprovalCount}건) — 팀 이름 스냅샷으로 보존`,
+          `소속 사용자(User 계정): ${preview.memberCount}명 — 팀 소속 해제`,
+          `팀원(TeamMember): ${preview.teamMemberCount}명 — 해제`,
+        ].join('\n')
+      : '';
     const ok = await confirm({
-      title: '팀 비활성화',
-      description: `"${teamData.name}" 팀을 비활성화하시겠습니까?\n\n- 지금까지의 TBM/서명/사진 데이터는 그대로 유지됩니다.\n- 팀 목록에서만 숨겨지며, 나중에 재활성화할 수 있습니다.`,
+      title: `"${teamData.name}" 팀 비활성화`,
+      description:
+`이 팀을 비활성화하면 다음과 같이 처리됩니다:
+
+${detailLines}
+
+이 팀의 과거 TBM·결재는 지금 이름("${teamData.name}")으로 영구 보존되며, 나중에 활성 팀의 이름이 바뀌어도 과거 기록은 그대로 유지됩니다.
+
+재활성화는 "비활성 팀 보기" 토글에서 언제든 가능합니다.`,
       confirmText: '비활성화',
       destructive: true,
     });
