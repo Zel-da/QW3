@@ -196,11 +196,14 @@ export async function getUnsyncedTbmDrafts(): Promise<TbmDraft[]> {
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(STORES.TBM_DRAFTS, 'readonly');
     const store = transaction.objectStore(STORES.TBM_DRAFTS);
-    const index = store.index('synced');
-    const request = index.getAll(IDBKeyRange.only(0)); // 0 = false (boolean stored as 0/1)
+    // 수정: 저장 시 synced를 boolean(false)으로 저장하는데 기존 쿼리는 숫자 0으로 찾아
+    // 항상 빈 배열이 반환됐음 (오프라인 복구 사실상 비작동).
+    // getAll() 후 필터링으로 교체 — 안전하고 소량 레코드에서 성능 영향 없음.
+    const request = store.getAll();
 
     request.onsuccess = () => {
-      resolve(request.result || []);
+      const all = (request.result || []) as TbmDraft[];
+      resolve(all.filter(d => !d.synced));
     };
 
     request.onerror = () => {
@@ -347,12 +350,16 @@ export async function getCachedData<T>(key: string): Promise<T | null> {
         return;
       }
 
-      // TTL 확인
+      // TTL 확인 — 만료된 데이터는 실제로 삭제 (이전엔 자기 자신 getCachedData()를
+      // 재귀 호출해서 무한 재귀/영구 캐시 문제 발생. 쓰기 트랜잭션으로 교체.)
       if (new Date(result.expiresAt) < new Date()) {
-        // 만료된 데이터 삭제
-        getCachedData(key).then(() => {
-          resolve(null);
-        });
+        try {
+          const txDel = db.transaction(STORES.CACHED_DATA, 'readwrite');
+          txDel.objectStore(STORES.CACHED_DATA).delete(key);
+        } catch (err) {
+          console.warn('[OfflineDB] expired cache delete failed:', err);
+        }
+        resolve(null);
         return;
       }
 

@@ -6,7 +6,10 @@ import type {
 } from "@/components/ui/toast"
 
 const TOAST_LIMIT = 1
-const TOAST_REMOVE_DELAY = 1000000
+// 사용자가 dismiss한 토스트가 reducer 상태에서 완전히 제거될 때까지의 대기 시간.
+// 이전엔 1_000_000ms(16분 40초)로 설정돼 토스트가 거의 영구히 state에 남아 메모리 누수를
+// 일으켰음. shadcn 기본값에 가까운 5초로 조정.
+const TOAST_REMOVE_DELAY = 5000
 
 type ToasterToast = ToastProps & {
   id: string
@@ -179,7 +182,9 @@ function useToast() {
         listeners.splice(index, 1)
       }
     }
-  }, [state])
+    // deps는 반드시 [] — [state]였을 때 상태 변경마다 push/splice 사이클이 돌면서
+    // 동일 setState가 listeners에 중복 등록돼 연쇄 리렌더를 유발했음
+  }, [])
 
   return {
     ...state,

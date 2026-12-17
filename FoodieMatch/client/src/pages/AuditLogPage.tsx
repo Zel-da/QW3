@@ -42,6 +42,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
+import { useDebounce } from '@/hooks/useDebounce';
 
 // 액션 타입별 색상 및 라벨
 const actionConfig: Record<string, { label: string; color: string; icon: React.ReactNode }> = {
@@ -107,6 +108,8 @@ export default function AuditLogPage() {
   const { toast } = useToast();
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
+  // 키스트로크마다 서버 호출 방지 — 400ms 멈추면 그때 쿼리 실행
+  const debouncedSearch = useDebounce(search, 400);
   const [actionFilter, setActionFilter] = useState<string>('all');
   const [entityFilter, setEntityFilter] = useState<string>('all');
   const [startDate, setStartDate] = useState('');
@@ -115,13 +118,13 @@ export default function AuditLogPage() {
 
   // 감사 로그 조회
   const { data, isLoading, error } = useQuery<AuditLogResponse>({
-    queryKey: ['audit-logs', page, search, actionFilter, entityFilter, startDate, endDate],
+    queryKey: ['audit-logs', page, debouncedSearch, actionFilter, entityFilter, startDate, endDate],
     queryFn: async () => {
       const params = new URLSearchParams({
         page: page.toString(),
         limit: '30',
       });
-      if (search) params.append('search', search);
+      if (debouncedSearch) params.append('search', debouncedSearch);
       if (actionFilter && actionFilter !== 'all') params.append('action', actionFilter);
       if (entityFilter && entityFilter !== 'all') params.append('entityType', entityFilter);
       if (startDate) params.append('startDate', startDate);

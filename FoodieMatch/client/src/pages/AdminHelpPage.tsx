@@ -5,12 +5,16 @@ import { ArrowLeft } from 'lucide-react';
 export default function AdminHelpPage() {
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
-  // iframe 내부에서 navigateTo 호출 시 부모 창에서 처리
+  // iframe 내부(/admin-guide.html)에서 navigateTo 호출 시 부모 창에서 처리.
+  // 보안: 같은 origin + 내부 상대 경로만 허용 (외부 하이재킹 방지).
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (event.data?.type === 'navigate' && event.data?.path) {
-        window.location.href = event.data.path;
-      }
+      if (event.origin !== window.location.origin) return;
+      if (event.data?.type !== 'navigate') return;
+      const path = String(event.data.path ?? '');
+      // 내부 상대 경로만 허용. "//" 프로토콜-상대·"http://" 절대 URL 차단.
+      if (!path.startsWith('/') || path.startsWith('//')) return;
+      window.location.href = path;
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
@@ -43,13 +47,14 @@ export default function AdminHelpPage() {
         </div>
       </div>
 
-      {/* Admin guide content iframe */}
+      {/* Admin guide content iframe — 내부 same-origin 문서. sandbox로 top 네비게이션 차단 */}
       <iframe
         ref={iframeRef}
         src="/admin-guide.html"
         title="관리자 업무 절차서"
         className="w-full border-0"
         style={{ height: 'calc(100vh - 60px)' }}
+        sandbox="allow-scripts allow-same-origin allow-popups"
       />
     </div>
   );

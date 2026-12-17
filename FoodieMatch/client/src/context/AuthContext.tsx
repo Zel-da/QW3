@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
+import { createContext, useContext, useState, useEffect, ReactNode, useCallback, useMemo } from 'react';
 import { apiRequest } from '@/lib/queryClient';
 
 interface AuthUser {
@@ -54,7 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     refreshUser();
   }, [refreshUser]);
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     try {
       await apiRequest('POST', '/api/auth/logout');
       setUser(null);
@@ -64,10 +64,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       console.error('Logout failed', error);
     }
-  };
+  }, []);
+
+  // Provider value는 useMemo로 안정화 — 이전엔 매 렌더마다 새 객체가 생겨
+  // 거의 모든 페이지가 재렌더 트리거됨
+  const value = useMemo(
+    () => ({ user, isLoading, logout, refreshUser }),
+    [user, isLoading, logout, refreshUser]
+  );
 
   return (
-    <AuthContext.Provider value={{ user, isLoading, logout, refreshUser }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );
