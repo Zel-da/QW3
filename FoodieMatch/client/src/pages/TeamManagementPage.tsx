@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { SearchableSelect, type SearchableSelectOption } from '@/components/ui/SearchableSelect';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
@@ -847,59 +848,47 @@ export default function TeamManagementPage() {
             </CardHeader>
             <CardContent className="space-y-4">
               <div>
-                <Label>결재자 선택</Label>
-                <Select
-                  onValueChange={(value) => handleSetApprover(value === 'none' ? null : value)}
-                  value={teamData.approverId || 'none'}
-                  disabled={usersLoading}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder={usersLoading ? "사용자 목록 로딩 중..." : "결재자를 선택하세요..."} />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-[300px] overflow-y-auto scrollbar-visible">
-                    <SelectItem value="none">결재자 없음</SelectItem>
-                    {usersLoading ? (
-                      <SelectItem value="loading" disabled>
-                        사용자 목록을 불러오는 중...
-                      </SelectItem>
-                    ) : allUsers.length === 0 ? (
-                      <SelectItem value="empty" disabled>
-                        등록된 사용자가 없습니다
-                      </SelectItem>
-                    ) : (
-                      (() => {
-                        // 결재자는 ADMIN, TEAM_LEADER, APPROVER, EXECUTIVE_LEADER 역할 가능
-                        const eligibleApprovers = allUsers.filter(user =>
-                          user.role === 'ADMIN' || user.role === 'TEAM_LEADER' ||
-                          user.role === 'APPROVER' || user.role === 'EXECUTIVE_LEADER'
-                        );
+                <Label>결재자 선택 (이름·아이디·역할로 검색)</Label>
+                {(() => {
+                  const eligibleApprovers = allUsers.filter(user =>
+                    user.role === 'ADMIN' || user.role === 'TEAM_LEADER' ||
+                    user.role === 'APPROVER' || user.role === 'EXECUTIVE_LEADER'
+                  );
 
-                        if (eligibleApprovers.length === 0) {
-                          return (
-                            <SelectItem value="no-approvers" disabled>
-                              결재 가능한 사용자가 없습니다
-                            </SelectItem>
-                          );
-                        }
+                  const roleLabelOf = (role: string) => {
+                    if (role === 'ADMIN') return '관리자';
+                    if (role === 'TEAM_LEADER') return '팀장';
+                    if (role === 'EXECUTIVE_LEADER') return '임원팀장';
+                    if (role === 'APPROVER') return '임원';
+                    return role;
+                  };
 
-                        return eligibleApprovers.map(user => {
-                          let roleLabel = '사용자';
-                          if (user.role === 'ADMIN') roleLabel = '관리자';
-                          else if (user.role === 'TEAM_LEADER') roleLabel = '팀장';
-                          else if (user.role === 'EXECUTIVE_LEADER') roleLabel = '임원팀장';
-                          else if (user.role === 'APPROVER') roleLabel = '임원';
-                          else if (user.role === 'PENDING') roleLabel = '가입대기';
+                  const options: SearchableSelectOption[] = eligibleApprovers.map(u => ({
+                    value: u.id,
+                    label: `${u.name} (${u.username})`,
+                    sublabel: roleLabelOf(u.role),
+                    keywords: `${u.name} ${u.username} ${roleLabelOf(u.role)} ${u.role}`,
+                  }));
 
-                          return (
-                            <SelectItem key={user.id} value={user.id}>
-                              {user.name} ({user.username}) - {roleLabel}
-                            </SelectItem>
-                          );
-                        });
-                      })()
-                    )}
-                  </SelectContent>
-                </Select>
+                  return (
+                    <SearchableSelect
+                      options={options}
+                      value={teamData.approverId || null}
+                      onChange={(v) => handleSetApprover(v)}
+                      placeholder={
+                        usersLoading
+                          ? '사용자 목록 로딩 중...'
+                          : eligibleApprovers.length === 0
+                          ? '결재 가능한 사용자가 없습니다'
+                          : '결재자를 선택하세요'
+                      }
+                      searchPlaceholder="이름·아이디·역할로 검색"
+                      emptyText="검색 결과가 없습니다"
+                      disabled={usersLoading || eligibleApprovers.length === 0}
+                      clearLabel="결재자 없음"
+                    />
+                  );
+                })()}
               </div>
             </CardContent>
           </Card>
