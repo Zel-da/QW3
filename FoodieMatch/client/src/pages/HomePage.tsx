@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { motion, AnimatePresence } from "framer-motion";
 import { ImageViewer, ImageInfo } from "@/components/ImageViewer";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { NoticeReadersDialog } from "@/components/NoticeReadersDialog";
 
 export default function HomePage() {
   const { user, isLoading: authLoading } = useAuth();
@@ -36,6 +37,7 @@ export default function HomePage() {
   const [popupOpen, setPopupOpen] = useState(false);
   const [popupImages, setPopupImages] = useState<ImageInfo[]>([]);
   const [popupInitialIndex, setPopupInitialIndex] = useState(0);
+  const [readersDialog, setReadersDialog] = useState<{ id: string; title: string } | null>(null);
 
   // 공지사항에서 이미지 목록 가져오기
   const getNoticeImages = (notice: Notice): ImageInfo[] => {
@@ -484,9 +486,18 @@ export default function HomePage() {
                             {typeof (notice as any).readCount === 'number' && typeof (notice as any).totalRecipients === 'number' && (notice as any).totalRecipients > 0 && (
                               <>
                                 <span>•</span>
-                                <span className="tabular-nums" title={`${(notice as any).totalRecipients - (notice as any).readCount}명 미조회`}>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setReadersDialog({ id: notice.id, title: notice.title });
+                                  }}
+                                  className="tabular-nums hover:text-primary hover:underline cursor-pointer"
+                                  title="클릭 시 본 사람·안 본 사람 리스트"
+                                >
                                   👁 {(notice as any).readCount}/{(notice as any).totalRecipients}
-                                </span>
+                                </button>
                               </>
                             )}
                           </div>
@@ -527,6 +538,14 @@ export default function HomePage() {
         isOpen={popupOpen}
         onClose={() => setPopupOpen(false)}
         readOnly={true}
+      />
+
+      {/* 조회자 모달 */}
+      <NoticeReadersDialog
+        noticeId={readersDialog?.id || null}
+        noticeTitle={readersDialog?.title}
+        open={!!readersDialog}
+        onOpenChange={(open) => { if (!open) setReadersDialog(null); }}
       />
     </div>
   );

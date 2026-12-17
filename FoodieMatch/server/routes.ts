@@ -3791,21 +3791,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/notices/:noticeId/readers", requireAuth, async (req, res) => {
     try {
       const { noticeId } = req.params;
-      const userId = req.session.user!.id;
-      const userRole = req.session.user!.role;
 
-      // 공지 작성자 확인
+      // 공지 존재 확인
       const notice = await prisma.notice.findUnique({
         where: { id: noticeId },
         select: { authorId: true },
       });
       if (!notice) return res.status(404).json({ message: "공지를 찾을 수 없습니다" });
 
-      // 작성자 또는 ADMIN만 접근 가능
-      if (notice.authorId !== userId && userRole !== 'ADMIN') {
-        return res.status(403).json({ message: "조회 권한이 없습니다" });
-      }
-
+      // 조회자 목록 — 모든 로그인 사용자가 열람 가능 (조회 투명성 요구)
       const readers = await prisma.noticeRead.findMany({
         where: { noticeId },
         include: {
@@ -3821,8 +3815,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
         },
         orderBy: { readAt: 'desc' },
       });
+      const readerIds = new Set(readers.map(r => r.userId));
 
-      const result = readers.map(r => ({
+      // 전체 대상 사용자 — ACTIVE + PENDING 제외
+      const allRecipients = await prisma.user.findMany({
+        where: { status: 'ACTIVE', role: { not: 'PENDING' } },
+        select: {
+          id: true, name: true, username: true, site: true,
+          team: { select: { name: true } },
+        },
+        orderBy: { name: 'asc' },
+      });
+
+      const read = readers.map(r => ({
         userId: r.userId,
         userName: r.user.name || r.user.username,
         teamName: r.user.team?.name ?? null,
@@ -3831,8 +3836,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         lastReadAt: r.lastReadAt,
         readCount: r.readCount,
       }));
+      const unread = allRecipients
+        .filter(u => !readerIds.has(u.id))
+        .map(u => ({
+          userId: u.id,
+          userName: u.name || u.username,
+          teamName: u.team?.name ?? null,
+          site: u.site,
+        }));
 
-      res.json({ readers: result, totalReaders: result.length });
+      res.json({
+        readers: read,
+        unread,
+        totalRecipients: allRecipients.length,
+        totalReaders: read.length,
+      });
     } catch (error) {
       console.error('Failed to get notice readers:', error);
       res.status(500).json({ message: "조회자 목록을 불러올 수 없습니다" });

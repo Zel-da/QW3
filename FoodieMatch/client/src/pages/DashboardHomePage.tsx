@@ -25,6 +25,7 @@ import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
+import { NoticeReadersDialog } from '@/components/NoticeReadersDialog';
 import { DashboardStats as DashboardStatsCharts } from '@/components/DashboardStats';
 import type { Notice } from '@shared/schema';
 
@@ -200,6 +201,7 @@ export default function DashboardHomePage() {
 
   const [showNoticePopup, setShowNoticePopup] = useState(false);
   const [enlargedImage, setEnlargedImage] = useState<string | null>(null);
+  const [showNoticeReaders, setShowNoticeReaders] = useState(false);
 
   // 팝업 표시 로직
   useEffect(() => {
@@ -397,8 +399,18 @@ export default function DashboardHomePage() {
               <DialogTitle className="text-xl font-semibold leading-tight">
                 {latestNotice.title}
               </DialogTitle>
-              <DialogDescription className="text-sm text-muted-foreground mt-1">
-                {new Date(latestNotice.createdAt).toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' })}
+              <DialogDescription className="text-sm text-muted-foreground mt-1 flex items-center gap-3 flex-wrap">
+                <span>{new Date(latestNotice.createdAt).toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' })}</span>
+                {typeof (latestNotice as any).readCount === 'number' && typeof (latestNotice as any).totalRecipients === 'number' && (latestNotice as any).totalRecipients > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowNoticeReaders(true)}
+                    className="tabular-nums hover:text-primary hover:underline cursor-pointer"
+                    title="클릭 시 본 사람·안 본 사람 리스트"
+                  >
+                    👁 {(latestNotice as any).readCount}/{(latestNotice as any).totalRecipients}
+                  </button>
+                )}
               </DialogDescription>
             </DialogHeader>
 
@@ -812,6 +824,14 @@ export default function DashboardHomePage() {
 
       {/* 모바일 하단 네비게이션 */}
       <BottomNavigation />
+
+      {/* 공지사항 조회자 모달 */}
+      <NoticeReadersDialog
+        noticeId={showNoticeReaders ? (latestNotice?.id || null) : null}
+        noticeTitle={latestNotice?.title}
+        open={showNoticeReaders}
+        onOpenChange={setShowNoticeReaders}
+      />
     </div>
   );
 }
