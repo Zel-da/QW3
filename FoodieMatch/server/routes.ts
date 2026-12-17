@@ -6779,50 +6779,49 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const validItemIds = new Set(validTemplateItems.map(item => item.id));
       console.log(`Found ${validItemIds.size} valid template items for team ${teamId}`);
 
-      const newReport = await prisma.dailyReport.create({
-        data: { teamId, reportDate: new Date(reportDate), managerName, remarks, site, shift }
-      });
-
-      if (results && results.length > 0) {
-        // 유효한 항목만 필터링
-        const validResults = results.filter(r => {
-          if (!validItemIds.has(r.itemId)) {
-            console.warn(`⚠️ Skipping invalid itemId ${r.itemId} for team ${teamId}`);
-            return false;
-          }
-          return true;
+      // TBM 생성은 세 단계가 원자적이어야 함 (DailyReport → ReportDetail → ReportSignature)
+      // 이전엔 각각 분리되어 중간 실패 시 부분 데이터 남고 클라이언트엔 201 반환되는 문제 있었음
+      const newReport = await prisma.$transaction(async (tx) => {
+        const created = await tx.dailyReport.create({
+          data: { teamId, reportDate: new Date(reportDate), managerName, remarks, site, shift }
         });
 
-        // 첨부파일 유무로 분리
-        const withoutAttachments = validResults.filter(
-          r => !r.attachments || !Array.isArray(r.attachments) || r.attachments.length === 0
-        );
-        const withAttachments = validResults.filter(
-          r => r.attachments && Array.isArray(r.attachments) && r.attachments.length > 0
-        );
-
-        console.log(`Creating reportDetails: ${withoutAttachments.length}개 일괄, ${withAttachments.length}개 첨부파일 포함`);
-
-        // 첨부파일 없는 항목: createMany로 일괄 삽입
-        if (withoutAttachments.length > 0) {
-          await prisma.reportDetail.createMany({
-            data: withoutAttachments.map(r => ({
-              reportId: newReport.id,
-              itemId: r.itemId,
-              checkState: r.checkState || undefined,
-              actionDescription: r.actionDescription,
-              actionTaken: r.actionTaken,
-              authorId: r.authorId,
-            }))
+        if (results && results.length > 0) {
+          const validResults = results.filter(r => {
+            if (!validItemIds.has(r.itemId)) {
+              console.warn(`⚠️ Skipping invalid itemId ${r.itemId} for team ${teamId}`);
+              return false;
+            }
+            return true;
           });
-        }
 
-        // 첨부파일 있는 항목: Promise.all로 병렬 처리
-        if (withAttachments.length > 0) {
-          await Promise.all(withAttachments.map(r =>
-            prisma.reportDetail.create({
+          const withoutAttachments = validResults.filter(
+            r => !r.attachments || !Array.isArray(r.attachments) || r.attachments.length === 0
+          );
+          const withAttachments = validResults.filter(
+            r => r.attachments && Array.isArray(r.attachments) && r.attachments.length > 0
+          );
+
+          console.log(`Creating reportDetails: ${withoutAttachments.length}개 일괄, ${withAttachments.length}개 첨부파일 포함`);
+
+          if (withoutAttachments.length > 0) {
+            await tx.reportDetail.createMany({
+              data: withoutAttachments.map(r => ({
+                reportId: created.id,
+                itemId: r.itemId,
+                checkState: r.checkState || undefined,
+                actionDescription: r.actionDescription,
+                actionTaken: r.actionTaken,
+                authorId: r.authorId,
+              }))
+            });
+          }
+
+          // 첨부파일 있는 항목은 순차 처리 — .catch 삼킴 제거해서 실패 시 트랜잭션 롤백 + 500 응답
+          for (const r of withAttachments) {
+            await tx.reportDetail.create({
               data: {
-                reportId: newReport.id,
+                reportId: created.id,
                 itemId: r.itemId,
                 checkState: r.checkState || undefined,
                 actionDescription: r.actionDescription,
@@ -6838,23 +6837,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
                   }))
                 }
               }
-            }).catch(err => {
-              console.error(`Error creating reportDetail for item ${r.itemId}:`, err);
-            })
-          ));
+            });
+          }
         }
-      }
 
-      if (signatures && signatures.length > 0) {
-        await prisma.reportSignature.createMany({
-          data: signatures.map(s => ({
-            reportId: newReport.id,
-            userId: s.userId || null,
-            memberId: s.memberId || null,
-            signatureImage: s.signatureImage,
-          })),
-        });
-      }
+        if (signatures && signatures.length > 0) {
+          await tx.reportSignature.createMany({
+            data: signatures.map(s => ({
+              reportId: created.id,
+              userId: s.userId || null,
+              memberId: s.memberId || null,
+              signatureImage: s.signatureImage,
+            })),
+          });
+        }
+
+        return created;
+      }, { timeout: 30_000 }); // 큰 TBM은 수십초 걸릴 수 있어 넉넉히
 
       const fullReport = await prisma.dailyReport.findUnique({
           where: { id: newReport.id },
