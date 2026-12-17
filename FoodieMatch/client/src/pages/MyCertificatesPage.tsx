@@ -65,12 +65,25 @@ export default function MyCertificatesPage() {
     enabled: !!user?.id,
   });
 
+  // 수료증 조회 — 완료된 과정에 "수료증 보기" 버튼 노출용
+  const { data: userCertificates = [] } = useQuery<Array<{ courseId: string; certificateNumber: string }>>({
+    queryKey: ['userCertificates', user?.id],
+    queryFn: async () => {
+      const res = await fetch(`/api/users/${user!.id}/certificates`, { credentials: 'include' });
+      if (!res.ok) return [];
+      return res.json();
+    },
+    enabled: !!user?.id,
+  });
+
   // Combine data into course history items
   const courseHistory: CourseHistoryItem[] = courses.map(course => ({
     course,
     progress: userProgress.find(p => p.courseId === course.id),
     assessment: userAssessments.find(a => a.courseId === course.id),
   }));
+
+  const certByCourse = new Map(userCertificates.map(c => [c.courseId, c.certificateNumber]));
 
   // Filter based on status and search
   const filteredHistory = courseHistory.filter(item => {
@@ -272,11 +285,27 @@ export default function MyCertificatesPage() {
                                       : '-'}
                                   </TableCell>
                                   <TableCell className="text-center">
-                                    {isCompleted ? (
-                                      <CheckCircle2 className="w-5 h-5 text-green-600 mx-auto" />
-                                    ) : (
-                                      <XCircle className="w-5 h-5 text-gray-400 mx-auto" />
-                                    )}
+                                    {(() => {
+                                      const certNumber = certByCourse.get(course.id);
+                                      if (isCompleted && certNumber) {
+                                        return (
+                                          <a
+                                            href={`/certificate-print/${encodeURIComponent(certNumber)}?autoprint=1`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-1 text-xs text-green-700 bg-green-100 hover:bg-green-200 px-2 py-1 rounded-full"
+                                            title="새 창에서 수료증 열기 (PDF 저장 가능)"
+                                          >
+                                            <CheckCircle2 className="w-3.5 h-3.5" />
+                                            수료증 보기
+                                          </a>
+                                        );
+                                      }
+                                      if (isCompleted) {
+                                        return <CheckCircle2 className="w-5 h-5 text-green-600 mx-auto" />;
+                                      }
+                                      return <XCircle className="w-5 h-5 text-gray-400 mx-auto" />;
+                                    })()}
                                   </TableCell>
                                   <TableCell className="text-center">
                                     {lastAccessed ? formatDate(lastAccessed) : '-'}

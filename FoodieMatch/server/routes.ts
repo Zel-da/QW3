@@ -7747,6 +7747,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) { res.status(500).json({ message: "Failed to fetch certificates" }); }
   });
 
+  // 수료증 상세 조회 (수료증 번호로 공개 조회 가능 — HTML 렌더링용)
+  // 브라우저에서 /certificate-print/:certNumber 페이지로 접근 → 인쇄 다이얼로그로 PDF 저장.
+  app.get("/api/certificates/:certNumber", requireAuth, async (req, res) => {
+    try {
+      const cert = await prisma.certificate.findUnique({
+        where: { certificateNumber: req.params.certNumber },
+        include: {
+          course: true,
+          user: { select: SAFE_USER_SELECT },
+        },
+      });
+      if (!cert) return res.status(404).json({ message: '수료증을 찾을 수 없습니다.' });
+      res.json(cert);
+    } catch (error) {
+      res.status(500).json({ message: '수료증 조회 실패' });
+    }
+  });
+
   // MISCELLANEOUS ROUTES - FILE UPLOAD
 
   // Single file upload with Korean filename support and image compression
