@@ -8075,7 +8075,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // ========== SAFETY INSPECTION API ==========
 
   // Get inspection templates for a team
-  app.get('/api/inspection/templates/:teamId', requireAuth, async (req, res) => {
+  app.get('/api/safety-inspections/templates/:teamId', requireAuth, async (req, res) => {
     try {
       const { teamId } = req.params;
 
@@ -8092,7 +8092,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get safety inspection for a specific month
-  app.get('/api/inspection/:teamId/:year/:month', requireAuth, async (req, res) => {
+  app.get('/api/safety-inspections/by-period/:teamId/:year/:month', requireAuth, async (req, res) => {
     try {
       const { teamId, year, month } = req.params;
 
@@ -8121,7 +8121,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Create or update safety inspection
-  app.post('/api/inspection', requireAuth, requireRole('ADMIN', 'SAFETY_TEAM', 'TEAM_LEADER', 'EXECUTIVE_LEADER'), async (req, res) => {
+  app.post('/api/safety-inspections/upsert', requireAuth, requireRole('ADMIN', 'SAFETY_TEAM', 'TEAM_LEADER', 'EXECUTIVE_LEADER'), async (req, res) => {
     try {
       const { teamId, year, month, inspectionDate, items, isCompleted } = req.body;
 
@@ -8206,7 +8206,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get all inspections for a team (for dashboard)
-  app.get('/api/inspection/team/:teamId', requireAuth, async (req, res) => {
+  app.get('/api/safety-inspections/team/:teamId', requireAuth, async (req, res) => {
     try {
       const { teamId } = req.params;
 
@@ -8230,7 +8230,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get all inspections for gallery view (with filters)
-  app.get('/api/inspection/gallery', requireAuth, async (req, res) => {
+  app.get('/api/safety-inspections/gallery', requireAuth, async (req, res) => {
     try {
       const { site, year, month, teamId } = req.query;
 
@@ -8571,7 +8571,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // ========== INSPECTION REQUIRED ITEMS API ==========
 
   // Get required inspection items for a team, year, month
-  app.get('/api/inspections/:teamId/:year/:month/required-items', requireAuth, async (req, res) => {
+  app.get('/api/safety-inspections/required-items/:teamId/:year/:month', requireAuth, async (req, res) => {
     try {
       const { teamId, year, month } = req.params;
 
@@ -8659,7 +8659,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get comprehensive inspection overview for a factory/month
-  app.get('/api/inspections/overview/:factoryId/:year/:month', requireAuth, async (req, res) => {
+  app.get('/api/safety-inspections/overview/:factoryId/:year/:month', requireAuth, async (req, res) => {
     try {
       const { factoryId, year, month } = req.params;
 

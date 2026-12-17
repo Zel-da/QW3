@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { ArrowLeft, X, ChevronLeft, ChevronRight, ZoomIn, MoreVertical, Pencil, Trash2, Eye, Users, ChevronDown, ChevronUp } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ImageViewer, ImageInfo } from "@/components/ImageViewer";
+import { NoticeReadersDialog } from "@/components/NoticeReadersDialog";
 import type { Notice, Comment as CommentType } from "@shared/schema";
 import { sanitizeText } from "@/lib/sanitize";
 import { useToast } from "@/hooks/use-toast";
@@ -410,54 +411,16 @@ export default function NoticeDetailPage() {
                 <span>작성자: {sanitizeText(notice.author?.name || notice.author?.username || '관리자')}</span>
                 <span>작성일: {new Date(notice.createdAt).toLocaleDateString()}</span>
                 <span>조회수: {notice.viewCount}</span>
-                {(user?.role === 'ADMIN' || user?.id === notice.authorId) && (
-                  <button
-                    onClick={() => setShowReaders(!showReaders)}
-                    className="inline-flex items-center gap-1 text-primary hover:underline cursor-pointer"
-                  >
-                    <Users className="w-4 h-4" />
-                    조회자 보기
-                    {showReaders ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                  </button>
-                )}
+                {/* 모든 사용자가 본 사람·안 본 사람 리스트 볼 수 있음 */}
+                <button
+                  onClick={() => setShowReaders(true)}
+                  className="inline-flex items-center gap-1 text-primary hover:underline cursor-pointer"
+                  title="본 사람·안 본 사람 리스트"
+                >
+                  <Users className="w-4 h-4" />
+                  조회 현황
+                </button>
               </div>
-              {/* 조회자 목록 패널 */}
-              {showReaders && readersData && (
-                <div className="mt-4 border rounded-lg overflow-hidden">
-                  <div className="bg-muted px-4 py-2 flex items-center justify-between">
-                    <span className="text-sm font-medium">조회자 목록 ({readersData.totalReaders}명)</span>
-                  </div>
-                  <div className="max-h-64 overflow-y-auto">
-                    <table className="w-full text-sm">
-                      <thead className="bg-muted sticky top-0 z-10">
-                        <tr>
-                          <th className="text-left px-4 py-2 font-medium">이름</th>
-                          <th className="text-left px-4 py-2 font-medium">부서명</th>
-                          <th className="text-left px-4 py-2 font-medium">사이트</th>
-                          <th className="text-left px-4 py-2 font-medium">최초 확인</th>
-                          <th className="text-left px-4 py-2 font-medium">최근 확인</th>
-                          <th className="text-right px-4 py-2 font-medium">조회수</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {readersData.readers?.map((r: any) => (
-                          <tr key={r.userId} className="border-t hover:bg-accent/50">
-                            <td className="px-4 py-2">{r.userName}</td>
-                            <td className="px-4 py-2 text-muted-foreground">{r.teamName || '-'}</td>
-                            <td className="px-4 py-2 text-muted-foreground">{r.site || '-'}</td>
-                            <td className="px-4 py-2 text-muted-foreground">{new Date(r.firstReadAt).toLocaleString('ko-KR')}</td>
-                            <td className="px-4 py-2 text-muted-foreground">{new Date(r.lastReadAt).toLocaleString('ko-KR')}</td>
-                            <td className="px-4 py-2 text-right font-mono">{r.readCount}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {(!readersData.readers || readersData.readers.length === 0) && (
-                      <p className="text-center text-muted-foreground py-4 text-sm">아직 조회한 사람이 없습니다</p>
-                    )}
-                  </div>
-                </div>
-              )}
             </CardHeader>
             <CardContent className="p-6 md:p-8 pt-0">
               {/* 메인 이미지 섹션 */}
@@ -850,6 +813,16 @@ export default function NoticeDetailPage() {
         onClose={() => setViewerOpen(false)}
         readOnly={true}
       />
+
+      {/* 공지사항 조회자 모달 — 본 사람 · 안 본 사람 리스트 */}
+      {notice && (
+        <NoticeReadersDialog
+          noticeId={showReaders ? notice.id : null}
+          noticeTitle={notice.title}
+          open={showReaders}
+          onOpenChange={setShowReaders}
+        />
+      )}
     </div>
   );
 }

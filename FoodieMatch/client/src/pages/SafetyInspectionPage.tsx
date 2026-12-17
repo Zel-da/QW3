@@ -185,7 +185,7 @@ export default function SafetyInspectionPage() {
   const { data: requiredItemsData, isLoading: itemsLoading } = useQuery<RequiredItemsResponse>({
     queryKey: ['required-inspection-items', selectedTeam, selectedYear, selectedMonth],
     queryFn: async () => {
-      const res = await apiRequest('GET', `/api/inspections/${selectedTeam}/${selectedYear}/${selectedMonth}/required-items`);
+      const res = await apiRequest('GET', `/api/safety-inspections/required-items/${selectedTeam}/${selectedYear}/${selectedMonth}`);
       return res.json();
     },
     enabled: !!selectedTeam && !!selectedYear && !!selectedMonth,
@@ -197,7 +197,7 @@ export default function SafetyInspectionPage() {
   const { data: overviewData, isLoading: overviewLoading } = useQuery<InspectionOverview>({
     queryKey: ['inspection-overview', selectedFactory, selectedYear, selectedMonth],
     queryFn: async () => {
-      const res = await apiRequest('GET', `/api/inspections/overview/${selectedFactory}/${selectedYear}/${selectedMonth}`);
+      const res = await apiRequest('GET', `/api/safety-inspections/overview/${selectedFactory}/${selectedYear}/${selectedMonth}`);
       return res.json();
     },
     enabled: !!selectedFactory && !!selectedYear && !!selectedMonth,
@@ -208,7 +208,7 @@ export default function SafetyInspectionPage() {
     queryKey: ['safety-inspection', selectedTeam, selectedYear, selectedMonth],
     queryFn: async () => {
       try {
-        const res = await apiRequest('GET', `/api/inspection/${selectedTeam}/${selectedYear}/${selectedMonth}`);
+        const res = await apiRequest('GET', `/api/safety-inspections/by-period/${selectedTeam}/${selectedYear}/${selectedMonth}`);
         return res.json();
       } catch (err: any) {
         if (err.message?.includes('404') || err.status === 404) {
@@ -524,7 +524,7 @@ export default function SafetyInspectionPage() {
         items,
       };
 
-      const res = await apiRequest('POST', '/api/inspection', payload);
+      const res = await apiRequest('POST', '/api/safety-inspections/upsert', payload);
       return res.json();
     },
     onSuccess: () => {

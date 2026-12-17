@@ -109,7 +109,7 @@ export default function InspectionGalleryPage() {
       if (selectedYear) params.append('year', selectedYear.toString());
       if (selectedMonth) params.append('month', selectedMonth.toString());
 
-      const res = await fetch(`/api/inspection/gallery?${params.toString()}`);
+      const res = await fetch(`/api/safety-inspections/gallery?${params.toString()}`);
       if (!res.ok) throw new Error('Failed to fetch inspections');
       return res.json();
     },
@@ -154,7 +154,7 @@ export default function InspectionGalleryPage() {
   const { data: overviewData, isLoading: overviewLoading } = useQuery<InspectionOverview>({
     queryKey: ['inspection-overview', selectedFactory, selectedYear, selectedMonth],
     queryFn: async () => {
-      const { data } = await axios.get(`/api/inspections/overview/${selectedFactory}/${selectedYear}/${selectedMonth}`);
+      const { data } = await axios.get(`/api/safety-inspections/overview/${selectedFactory}/${selectedYear}/${selectedMonth}`);
       return data;
     },
     enabled: !!selectedFactory && !!selectedYear && !!selectedMonth,
