@@ -11325,19 +11325,45 @@ ${JSON.stringify(toolResults, null, 2)}
         },
       });
 
-      // 자동 이메일: 담당 팀장
+      // 자동 이메일: 담당 팀장 + 사이트 담당자 (A9)
       try {
-        if (risk.assignedTeam?.leader?.email) {
-          const { sendEmailByType } = await import('./simpleEmailService');
-          await sendEmailByType('POTENTIAL_RISK_NEW' as any, risk.assignedTeam.leader.email, risk.assignedTeam.leader.id, {
-            TEAM_NAME: risk.assignedTeam.name,
-            LOCATION: risk.location,
-            RISK: risk.riskDescription,
-            CREATOR: risk.createdBy.name || risk.createdBy.username,
-            DATE: new Date(risk.discoveredAt).toLocaleDateString('ko-KR'),
-          }).catch(() => {});
+        const { sendEmailByType } = await import('./simpleEmailService');
+        const vars = {
+          TEAM_NAME: risk.assignedTeam?.name || '-',
+          LOCATION: risk.location,
+          RISK: risk.riskDescription,
+          CREATOR: risk.createdBy.name || risk.createdBy.username,
+          DATE: new Date(risk.discoveredAt).toLocaleDateString('ko-KR'),
+        };
+        const recipients = new Set<string>();
+        if (risk.assignedTeam?.leader?.email) recipients.add(risk.assignedTeam.leader.email);
+
+        // A9: 사이트별 담당자 cc — AppSetting의 site_manager_{site} 이름으로 User 찾아서 추가
+        const managerSetting = await prisma.appSetting.findUnique({
+          where: { key: `site_manager_${risk.site}` },
+        });
+        if (managerSetting?.value) {
+          const manager = await prisma.user.findFirst({
+            where: { name: managerSetting.value, email: { not: null }, status: 'ACTIVE' },
+            select: { id: true, email: true },
+          });
+          if (manager?.email) recipients.add(manager.email);
         }
-      } catch {}
+        // 추가로 SAFETY_TEAM 역할 중 같은 site 사용자들도 포함 (안전팀 전원 공유)
+        const safetyTeamUsers = await prisma.user.findMany({
+          where: { role: 'SAFETY_TEAM', status: 'ACTIVE', site: risk.site, email: { not: null } },
+          select: { id: true, email: true },
+        });
+        for (const u of safetyTeamUsers) {
+          if (u.email) recipients.add(u.email);
+        }
+
+        for (const email of recipients) {
+          await sendEmailByType('POTENTIAL_RISK_NEW' as any, email, risk.createdById, vars).catch(() => {});
+        }
+      } catch (err) {
+        console.warn('POTENTIAL_RISK_NEW 알림 실패:', err);
+      }
 
       res.status(201).json(risk);
     } catch (error) {

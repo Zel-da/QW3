@@ -248,7 +248,7 @@ export default function RiskAssessmentDetailPage() {
           <TabsContent value="pre"><SectionEducation raId={id!} data={ra.preEducation} teamMembers={teamMembers} readOnly={isReadOnly} endpoint="pre-education" title="사전교육" /></TabsContent>
           <TabsContent value="opinion"><SectionWorkerOpinions raId={id!} data={ra.workerOpinions || []} processes={processes} readOnly={isReadOnly} /></TabsContent>
           <TabsContent value="info"><SectionSafetyInfos raId={id!} infos={ra.safetyInfos || []} processes={processes} readOnly={isReadOnly} /></TabsContent>
-          <TabsContent value="eval"><SectionEvaluations raId={id!} data={ra.evaluations || []} teams={teams} processes={processes} raSite={ra.site} readOnly={isReadOnly} /></TabsContent>
+          <TabsContent value="eval"><SectionEvaluations raId={id!} data={ra.evaluations || []} teams={teams} processes={processes} raSite={ra.site} raTeamId={ra.teamId} readOnly={isReadOnly} /></TabsContent>
           <TabsContent value="imp"><SectionImprovements raId={id!} data={ra.improvements || []} evaluations={ra.evaluations || []} teams={teams} processes={processes} raSite={ra.site} readOnly={isReadOnly} /></TabsContent>
           <TabsContent value="feedback"><SectionEducation raId={id!} data={ra.feedbackEducation} teamMembers={teamMembers} readOnly={isReadOnly} endpoint="feedback-education" title="피드백교육" /></TabsContent>
         </Tabs>
@@ -1164,7 +1164,7 @@ function SectionSafetyInfo({ raId, infoId, data, processes, readOnly, onTitleCha
 }
 
 // ───────── 4. 위험성평가 ─────────
-function SectionEvaluations({ raId, data, teams, processes, raSite, readOnly }: { raId: string; data: any[]; teams: any[]; processes: Array<{ id: number; name: string }>; raSite?: string; readOnly: boolean }) {
+function SectionEvaluations({ raId, data, teams, processes, raSite, raTeamId, readOnly }: { raId: string; data: any[]; teams: any[]; processes: Array<{ id: number; name: string }>; raSite?: string; raTeamId?: number; readOnly: boolean }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [items, setItems] = useState<any[]>([]);
@@ -1182,7 +1182,8 @@ function SectionEvaluations({ raId, data, teams, processes, raSite, readOnly }: 
     const p = processes.find(x => x.id === parseInt(pid));
     setItems(items.map((x, idx) => idx === i ? { ...x, processId: p?.id ?? null, workContent: p?.name ?? x.workContent } : x));
   };
-  const add = () => setItems([...items, { processId: null, workContent: '', hazardFactor: '', currentAction: '', riskLevel: '', improvement: '', postImprovementRiskLevel: '', responsibleTeamId: null, responsibleName: '', scheduledDate: null, completedDate: null, remarks: '' }]);
+  // B3. 담당부서 자동 세팅 — 신규 항목 추가 시 평가 생성한 팀을 기본값으로 (자체 개선 패턴이 가장 흔함)
+  const add = () => setItems([...items, { processId: null, workContent: '', hazardFactor: '', currentAction: '', riskLevel: '', improvement: '', postImprovementRiskLevel: '', responsibleTeamId: raTeamId || null, responsibleName: '', scheduledDate: null, completedDate: null, remarks: '' }]);
   const remove = (i: number) => setItems(items.filter((_, idx) => idx !== i));
 
   const fmtDate = (d: any) => d ? String(d).slice(0, 10) : '';
