@@ -19,6 +19,7 @@ import { useConfirm } from '@/hooks/useConfirm';
 import { apiRequest } from '@/lib/queryClient';
 import { PhotoDropzone } from '@/components/PhotoDropzone';
 import { SignatureDialog } from '@/components/SignatureDialog';
+import { ParticipantsSignatures } from '@/components/ParticipantsSignatures';
 import { ArrowLeft, Save, Send, CheckCircle2, XCircle, Download, Plus, Trash2, Pen, Loader2 } from 'lucide-react';
 
 // 체크리스트 — type: 'single' (유/무/해당없음) 또는 'multi' (여러개 중복 선택)
@@ -328,8 +329,75 @@ function SubmitApproveBar({ ra, isApprover, userName }: { ra: any; isApprover: b
     );
   }
   if (ra.status === 'SUBMITTED') return <div className="text-sm text-muted-foreground">결재자 승인 대기 중입니다</div>;
-  if (ra.status === 'APPROVED') return <div className="text-sm text-green-700">승인 완료 — 수정 불가 (조회만 가능)</div>;
+  if (ra.status === 'REVISING') return <div className="text-sm text-amber-700">재수정 중 — 섹션 편집 후 다시 제출하세요 (REVISING)</div>;
+  if (ra.status === 'APPROVED') return <PostImprovementBar ra={ra} isApprover={isApprover} userName={userName} />;
   return null;
+}
+
+/**
+ * B7. 승인 완료 상태에서 노출되는 액션 바 — 재수정(reopen) + 개선 후 재결재 요청·승인.
+ */
+function PostImprovementBar({ ra, isApprover, userName }: { ra: any; isApprover: boolean; userName: string }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [sig, setSig] = useState('');
+  const [sigDialogOpen, setSigDialogOpen] = useState(false);
+
+  const reopenMut = useMutation({
+    mutationFn: async () => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/reopen`)).json(),
+    onSuccess: () => { toast({ title: '재수정 모드 전환', description: '현재 상태 스냅샷 저장됨. 섹션 편집 후 재제출하세요.' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); },
+    onError: (e: any) => toast({ title: '재수정 전환 실패', description: e.message, variant: 'destructive' }),
+  });
+  const reqPostMut = useMutation({
+    mutationFn: async () => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/request-post-improvement-approval`)).json(),
+    onSuccess: () => { toast({ title: '개선 후 재결재 요청 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); },
+    onError: (e: any) => toast({ title: '요청 실패', description: e.message, variant: 'destructive' }),
+  });
+  const approvePostMut = useMutation({
+    mutationFn: async () => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/approve-post-improvement`, { signature: sig || undefined })).json(),
+    onSuccess: () => { toast({ title: '개선 후 재결재 승인 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); },
+    onError: (e: any) => toast({ title: '승인 실패', description: e.message, variant: 'destructive' }),
+  });
+
+  const pstatus = ra.postImprovementStatus;
+
+  return (
+    <div className="space-y-2">
+      <div className="text-sm text-green-700 font-medium">✓ 최초 결재 승인 완료</div>
+      {pstatus === 'APPROVED' && (
+        <div className="text-sm text-green-700">✓ 개선 후 재결재 완료 ({ra.postImprovementApprovedAt ? new Date(ra.postImprovementApprovedAt).toLocaleDateString('ko-KR') : ''})</div>
+      )}
+      {pstatus === 'PENDING' && (
+        <div className="space-y-2">
+          <div className="text-sm text-amber-700">개선 후 재결재 요청 — 결재자 승인 대기 중</div>
+          {isApprover && (
+            <div className="flex gap-2 flex-wrap items-center">
+              <div className="h-14 w-32 border rounded bg-white flex items-center justify-center">
+                {sig ? <img src={sig} alt="서명" className="h-full object-contain" /> : <span className="text-xs text-muted-foreground">서명 없음</span>}
+              </div>
+              <Button variant="outline" size="sm" onClick={() => setSigDialogOpen(true)}>
+                <Pen className="w-4 h-4 mr-1.5" />{sig ? '서명 다시' : '서명하기'}
+              </Button>
+              <Button onClick={() => approvePostMut.mutate()} disabled={approvePostMut.isPending || !sig}>
+                <CheckCircle2 className="w-4 h-4 mr-1.5" />개선 후 승인
+              </Button>
+            </div>
+          )}
+          <SignatureDialog isOpen={sigDialogOpen} onClose={() => setSigDialogOpen(false)} onSave={setSig} userName={userName} />
+        </div>
+      )}
+      {!pstatus && (
+        <div className="flex gap-2 flex-wrap">
+          <Button size="sm" variant="outline" onClick={() => reopenMut.mutate()} disabled={reopenMut.isPending}>
+            재수정 모드 (내용 수정 후 재제출)
+          </Button>
+          <Button size="sm" onClick={() => reqPostMut.mutate()} disabled={reqPostMut.isPending}>
+            개선 후 재결재 요청
+          </Button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 // ───────── 자동 저장 훅 ─────────
@@ -1168,14 +1236,22 @@ function SectionEvaluations({ raId, data, teams, processes, raSite, raTeamId, re
   const qc = useQueryClient();
   const { toast } = useToast();
   const [items, setItems] = useState<any[]>([]);
-  useEffect(() => { setItems(data || []); }, [data]);
+  // B5: 섹션 공통 참여자 서명 — 첫 아이템의 participantsSig에 동기화 저장 (schema는 아이템별이지만 UX는 섹션 공통)
+  const [sectionSigs, setSectionSigs] = useState<any[]>([]);
+  useEffect(() => {
+    setItems(data || []);
+    const firstSig = (data || []).find((d: any) => Array.isArray(d.participantsSig) && d.participantsSig.length > 0)?.participantsSig;
+    setSectionSigs(Array.isArray(firstSig) ? firstSig : []);
+  }, [data]);
 
+  // 저장 전 모든 items의 participantsSig를 sectionSigs로 동기화
+  const itemsWithSigs = items.map(it => ({ ...it, participantsSig: sectionSigs }));
   const saveMut = useMutation({
-    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/evaluations`, { items })).json(),
+    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/evaluations`, { items: itemsWithSigs })).json(),
     onSuccess: () => { toast({ title: '저장 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', raId] }); },
     onError: (e: any) => toast({ title: '저장 실패', description: e.message, variant: 'destructive' }),
   });
-  const autoSave = useAutoSave(items, () => apiRequest('PUT', `/api/risk-assessments/${raId}/evaluations`, { items }), { enabled: !readOnly });
+  const autoSave = useAutoSave({ items: itemsWithSigs, sectionSigs }, () => apiRequest('PUT', `/api/risk-assessments/${raId}/evaluations`, { items: itemsWithSigs }), { enabled: !readOnly });
 
   const update = (i: number, k: string, v: any) => setItems(items.map((x, idx) => idx === i ? { ...x, [k]: v } : x));
   const updateProcess = (i: number, pid: string) => {
@@ -1271,6 +1347,13 @@ function SectionEvaluations({ raId, data, teams, processes, raSite, raTeamId, re
             </TableBody>
           </Table>
         </div>
+        {/* B5: 섹션 참여자 서명 */}
+        <ParticipantsSignatures
+          value={sectionSigs}
+          onChange={setSectionSigs}
+          disabled={readOnly}
+          label="위험성평가 참여자 서명"
+        />
         {!readOnly && <div className="pt-2 flex justify-end"><Button onClick={() => saveMut.mutate()} disabled={saveMut.isPending}><Save className="w-4 h-4 mr-1.5" />{saveMut.isPending ? '저장 중...' : '저장'}</Button></div>}
       </CardContent>
     </Card>
