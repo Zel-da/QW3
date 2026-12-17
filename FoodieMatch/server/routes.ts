@@ -2409,24 +2409,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const parsedTeamId = parseInt(teamId);
       const parsedMonth = parseInt(month);
 
-      // 해당 월의 기존 템플릿 삭제
-      await prisma.inspectionTemplate.deleteMany({
-        where: {
-          teamId: parsedTeamId,
-          month: parsedMonth
-        }
-      });
-
-      // 새 템플릿 생성
-      const templates = await prisma.inspectionTemplate.createMany({
-        data: equipmentList.map((item: any) => ({
-          teamId: parsedTeamId,
-          month: parsedMonth,
-          equipmentName: item.equipmentName,
-          displayOrder: item.displayOrder || 0,
-          isRequired: item.isRequired !== false
-        }))
-      });
+      // 트랜잭션으로 묶음 — deleteMany가 성공하고 createMany가 실패할 경우
+      // 월별 템플릿 전손실되던 문제 수정
+      await prisma.$transaction([
+        prisma.inspectionTemplate.deleteMany({
+          where: { teamId: parsedTeamId, month: parsedMonth }
+        }),
+        prisma.inspectionTemplate.createMany({
+          data: equipmentList.map((item: any) => ({
+            teamId: parsedTeamId,
+            month: parsedMonth,
+            equipmentName: item.equipmentName,
+            displayOrder: item.displayOrder || 0,
+            isRequired: item.isRequired !== false
+          }))
+        }),
+      ]);
 
       // 생성된 템플릿 반환
       const created = await prisma.inspectionTemplate.findMany({
@@ -8092,7 +8090,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Create or update safety inspection
-  app.post('/api/inspection', requireAuth, async (req, res) => {
+  app.post('/api/inspection', requireAuth, requireRole('ADMIN', 'SAFETY_TEAM', 'TEAM_LEADER', 'EXECUTIVE_LEADER'), async (req, res) => {
     try {
       const { teamId, year, month, inspectionDate, items, isCompleted } = req.body;
 
@@ -8121,34 +8119,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let inspection;
 
       if (existingInspection) {
-        // Update existing inspection
-        // First, delete old items
-        await prisma.inspectionItem.deleteMany({
-          where: {
-            inspectionId: existingInspection.id
-          }
-        });
-
-        // Then update with new data
-        inspection = await prisma.safetyInspection.update({
-          where: { id: existingInspection.id },
-          data: {
-            inspectionDate: new Date(inspectionDate),
-            isCompleted: isCompleted ?? true,
-            completedAt: isCompleted ? new Date() : null,
-            inspectionItems: {
-              create: items.map((item: any) => ({
-                equipmentName: item.equipmentName,
-                requiredPhotoCount: item.requiredPhotoCount || 0,
-                photos: Array.isArray(item.photos) ? item.photos : (item.photos ? JSON.parse(item.photos) : []),
-                remarks: item.remarks || null,
-                isCompleted: item.isCompleted ?? false
-              }))
-            }
-          },
-          include: {
-            inspectionItems: true
-          }
+        // Update existing inspection — 트랜잭션으로 묶어 중간 실패 시 사진 전손실 방지
+        inspection = await prisma.$transaction(async (tx) => {
+          await tx.inspectionItem.deleteMany({ where: { inspectionId: existingInspection.id } });
+          return await tx.safetyInspection.update({
+            where: { id: existingInspection.id },
+            data: {
+              inspectionDate: new Date(inspectionDate),
+              isCompleted: isCompleted ?? true,
+              completedAt: isCompleted ? new Date() : null,
+              inspectionItems: {
+                create: items.map((item: any) => ({
+                  equipmentName: item.equipmentName,
+                  requiredPhotoCount: item.requiredPhotoCount || 0,
+                  photos: Array.isArray(item.photos) ? item.photos : (item.photos ? JSON.parse(item.photos) : []),
+                  remarks: item.remarks || null,
+                  isCompleted: item.isCompleted ?? false
+                }))
+              }
+            },
+            include: { inspectionItems: true }
+          });
         });
       } else {
         // Create new inspection
