@@ -258,6 +258,7 @@ export default function Dashboard() {
                           <TableHead className="min-w-[150px] max-w-[200px]">설명</TableHead>
                           <TableHead className="w-[120px] text-center">유형</TableHead>
                           <TableHead className="w-[100px] text-center">시간</TableHead>
+                          <TableHead className="w-[110px] text-center">등록일</TableHead>
                           <TableHead className="w-[100px] text-center">진행률</TableHead>
                           <TableHead className="w-[100px] text-center">상태</TableHead>
                           <TableHead className="w-[120px] text-center">액션</TableHead>
@@ -283,6 +284,9 @@ export default function Dashboard() {
                                  course.type === 'hazard-prevention' ? '위험 예방' : 'TBM 활동'}
                               </TableCell>
                               <TableCell className="text-center">{course.duration}분</TableCell>
+                              <TableCell className="text-center text-xs text-muted-foreground">
+                                {course.createdAt ? new Date(course.createdAt).toLocaleDateString('ko-KR') : '-'}
+                              </TableCell>
                               <TableCell className="text-center">
                                 <div className="flex flex-col items-center gap-1">
                                   <span className="text-sm font-medium">{progressPercent}%</span>

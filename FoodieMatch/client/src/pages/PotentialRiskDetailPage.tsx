@@ -345,10 +345,17 @@ export default function PotentialRiskDetailPage() {
               <Label>비고</Label>
               <Textarea value={remarks} onChange={e => setRemarks(e.target.value)} rows={2} disabled={!canReply} />
             </div>
-            <label className="flex items-center gap-2 cursor-pointer select-none">
-              <input type="checkbox" checked={isCompleted} onChange={e => setIsCompleted(e.target.checked)} disabled={!canReply} className="w-4 h-4" />
-              <span className="text-sm font-medium">완료 처리</span>
-            </label>
+            <div className="space-y-1">
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input type="checkbox" checked={isCompleted} onChange={e => setIsCompleted(e.target.checked)} disabled={!canReply} className="w-4 h-4" />
+                <span className="text-sm font-medium">완료 처리</span>
+              </label>
+              {isCompleted && improvementPhotos.length === 0 && !actionResult.trim() && (
+                <p className="text-xs text-red-600 pl-6">
+                  ⚠ 완료하려면 개선 사진이나 조치결과 중 하나는 반드시 입력해야 합니다.
+                </p>
+              )}
+            </div>
             {canReply && (
               <div className="pt-2 flex justify-end">
                 <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>

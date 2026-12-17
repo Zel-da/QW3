@@ -3736,12 +3736,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
             author: {
               select: { id: true, name: true, username: true }
             },
-            attachments: true
+            attachments: true,
+            _count: { select: { noticeReads: true } },
           }
         });
 
+        // 전체 대상 인원 (ACTIVE + 가입 대기 아닌 사용자 — 공지는 전사 대상)
+        const totalRecipients = await prisma.user.count({
+          where: { status: 'ACTIVE', role: { not: 'PENDING' } },
+        });
+
         // Add isRead status if user is logged in
-        let noticesWithReadStatus = notices;
+        let noticesWithReadStatus: any = notices.map(n => ({
+          ...n,
+          readCount: (n as any)._count?.noticeReads ?? 0,
+          totalRecipients,
+        }));
         if (userId) {
           const noticeIds = notices.map(n => n.id);
           const readRecords = await prisma.noticeRead.findMany({
@@ -3753,7 +3763,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           });
           const readIds = new Set(readRecords.map(r => r.noticeId));
 
-          noticesWithReadStatus = notices.map(notice => ({
+          noticesWithReadStatus = noticesWithReadStatus.map((notice: any) => ({
             ...notice,
             isRead: readIds.has(notice.id)
           }));
@@ -11408,6 +11418,19 @@ ${JSON.stringify(toolResults, null, 2)}
       if (assigneeName !== undefined) data.assigneeName = assigneeName || null;
       if (isCompleted !== undefined) data.isCompleted = !!isCompleted;
       if (remarks !== undefined) data.remarks = remarks || null;
+
+      // 완료 처리 가드: 사진이나 조치서류 중 하나는 반드시 있어야 완료 가능
+      if (data.isCompleted === true) {
+        const effectivePhotos = improvementPhotos !== undefined ? improvementPhotos : (risk.improvementPhotos as any);
+        const effectiveAction = actionResult !== undefined ? actionResult : risk.actionResult;
+        const hasPhoto = Array.isArray(effectivePhotos) && effectivePhotos.length > 0;
+        const hasAction = !!(effectiveAction && String(effectiveAction).trim());
+        if (!hasPhoto && !hasAction) {
+          return res.status(400).json({
+            message: '완료 처리하려면 개선 사진이나 조치결과 중 하나는 반드시 입력해야 합니다.',
+          });
+        }
+      }
 
       // 담당부서 회신이 처음 들어오면 repliedBy/At 세팅 + status 변경
       const isReplyChange = actionResult !== undefined || improvementPhotos !== undefined || isCompleted !== undefined;

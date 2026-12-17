@@ -477,10 +477,18 @@ export default function HomePage() {
                             "text-sm leading-tight mb-1.5 truncate",
                             !notice.isRead ? "font-bold" : "font-medium"
                           )}>{notice.title}</h3>
-                          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                          <div className="flex items-center gap-2 text-xs text-muted-foreground flex-wrap">
                             <span>{notice.author?.name || '관리자'}</span>
                             <span>•</span>
                             <span>{new Date(notice.createdAt).toLocaleDateString('ko-KR', { month: 'short', day: 'numeric' })}</span>
+                            {typeof (notice as any).readCount === 'number' && typeof (notice as any).totalRecipients === 'number' && (notice as any).totalRecipients > 0 && (
+                              <>
+                                <span>•</span>
+                                <span className="tabular-nums" title={`${(notice as any).totalRecipients - (notice as any).readCount}명 미조회`}>
+                                  👁 {(notice as any).readCount}/{(notice as any).totalRecipients}
+                                </span>
+                              </>
+                            )}
                           </div>
                         </Link>
                         <div className="flex items-center gap-1 ml-2">
