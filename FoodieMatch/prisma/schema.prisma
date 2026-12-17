@@ -167,7 +167,7 @@ model UserProgress {
 
   @@index([userId])
   @@index([courseId])
-  @@index([userId, courseId]) // 복합 인덱스: 사용자별 코스 진행률 조회 최적화
+  @@unique([userId, courseId]) // 사용자·과정당 진행 기록 1건 (동시 요청 중복 생성 방지)
 }
 
 model Assessment {
@@ -444,6 +444,8 @@ model ReportSignature {
   user           User?       @relation(fields: [userId], references: [id], onDelete: Cascade)
   member         TeamMember? @relation(fields: [memberId], references: [id], onDelete: Cascade)
 
+  @@unique([reportId, userId])   // 같은 사람이 한 TBM에 중복 서명 불가 (NULL은 서로 다름으로 취급)
+  @@unique([reportId, memberId])
   @@index([reportId])
   @@index([userId])
   @@index([memberId])

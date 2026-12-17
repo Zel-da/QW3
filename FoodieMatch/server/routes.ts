@@ -1009,6 +1009,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         data: { status: 'SUSPENDED' } as any,
         select: SAFE_USER_SELECT,
       });
+      await killUserSessions(userId);
 
       res.json({ message: "사용자가 비활성화되었습니다", user: updated });
     } catch (error) {
@@ -1171,11 +1172,67 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Admin-only: Delete user
+  // 해당 사용자의 로그인 세션 즉시 종료 (비활성화·삭제 시 기존 세션으로 계속 사용하는 것 방지)
+  const killUserSessions = (userId: string) =>
+    prisma.$executeRaw`DELETE FROM "user_sessions" WHERE (sess::jsonb #>> '{user,id}') = ${userId}`.catch((e) => {
+      console.error('[killUserSessions] 실패:', e);
+      return 0;
+    });
+
+  // 사용자 삭제: 업무 이력(TBM 서명·공지·교육·결재·잠재위험·위험성평가 등)이 하나라도 있으면
+  // 실제 삭제 대신 비활성화(SUSPENDED) — cascade로 과거 기록이 사라지거나 FK 오류로 실패하던 문제 방지
   app.delete("/api/users/:userId", requireAuth, requireRole('ADMIN'), async (req, res) => {
     try {
-      await prisma.user.delete({ where: { id: req.params.userId } });
-      res.status(204).send();
-    } catch (error) { res.status(500).json({ message: "Failed to delete user" }); }
+      const userId = req.params.userId;
+      if (userId === req.session.user!.id) {
+        return res.status(400).json({ message: "본인 계정은 삭제할 수 없습니다." });
+      }
+      const user = await prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          id: true, username: true, name: true, status: true,
+          _count: { select: {
+            ledTeams: true, approverTeams: true, notices: true, createdApprovals: true, signatures: true,
+            comments: true, reportDetails: true, requestedApprovals: true, approvalsToApprove: true,
+            userProgress: true, userAssessments: true, certificates: true,
+            educationApprovalRequests: true, educationApprovalsToApprove: true, documents: true, documentFolders: true,
+            potentialRisksCreated: true, potentialRisksReplied: true, workProcessesCreated: true,
+            riskAssessmentsAuthored: true, riskAssessmentsApproved: true, raVersionsSubmitted: true,
+          } },
+        },
+      });
+      if (!user) return res.status(404).json({ message: "사용자를 찾을 수 없습니다." });
+      const historyCount = Object.values(user._count).reduce((a, b) => a + b, 0);
+
+      if (historyCount > 0) {
+        await prisma.$transaction([
+          prisma.user.update({ where: { id: userId }, data: { status: 'SUSPENDED' } as any }),
+          prisma.auditLog.create({ data: {
+            action: 'UPDATE', entityType: 'USER', entityId: userId, userId: req.session.user!.id,
+            oldValue: { status: user.status } as any, newValue: { status: 'SUSPENDED', reason: '삭제 요청 — 업무 이력 보존을 위해 비활성화' } as any,
+            ipAddress: req.ip, userAgent: req.get('user-agent'),
+          } }),
+        ]);
+        await killUserSessions(userId);
+        return res.json({
+          softDeleted: true,
+          message: `${user.name || user.username}님은 업무 이력(${historyCount}건)이 있어 삭제 대신 비활성화했습니다. 로그인은 차단되고 과거 기록은 보존됩니다.`,
+        });
+      }
+
+      await prisma.$transaction([
+        prisma.user.delete({ where: { id: userId } }),
+        prisma.auditLog.create({ data: {
+          action: 'DELETE', entityType: 'USER', entityId: userId, userId: req.session.user!.id,
+          oldValue: { username: user.username, name: user.name } as any,
+          ipAddress: req.ip, userAgent: req.get('user-agent'),
+        } }),
+      ]);
+      res.json({ softDeleted: false, message: "사용자를 삭제했습니다." });
+    } catch (error) {
+      console.error('Failed to delete user:', error);
+      res.status(500).json({ message: "사용자 삭제에 실패했습니다." });
+    }
   });
 
   // Admin-only: Approve PENDING user (assign role, team, site)
@@ -2561,7 +2618,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      // 4. ApprovalRequest 생성
+      // 4. ApprovalRequest 생성 + MonthlyApproval 상태 동기화 (이전엔 요청 중에도 DRAFT로 남아 상태 불일치)
+      await prisma.monthlyApproval.update({ where: { id: monthlyApproval.id }, data: { status: 'PENDING' } });
       const approvalRequest = await prisma.approvalRequest.create({
         data: {
           reportId: monthlyApproval.id,
@@ -6923,6 +6981,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 memberId: typeof s.memberId === 'number' ? s.memberId : null,
                 signatureImage: s.signatureImage,
               })),
+              skipDuplicates: true,  // 같은 사람 중복 서명은 1건만 (reportId+userId / reportId+memberId 고유)
             });
           }
           const skipped = signatures.length - validSigs.length;
@@ -7049,16 +7108,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
           }
         }
 
-        // 서명 생성
+        // 서명 생성 — 생성 경로와 동일 기준(userId·memberId 중 정확히 하나 + 서명 이미지 필수), 중복 서명 무시
         if (signatures && signatures.length > 0) {
-          await tx.reportSignature.createMany({
-            data: signatures.map(s => ({
-              reportId: parsedReportId,
-              userId: s.userId || null,
-              memberId: s.memberId || null,
-              signatureImage: s.signatureImage
-            })),
+          const validSigs = signatures.filter((s: any) => {
+            const hasUser = !!s.userId;
+            const hasMember = typeof s.memberId === 'number';
+            return hasUser !== hasMember && !!s.signatureImage;
           });
+          if (validSigs.length > 0) {
+            await tx.reportSignature.createMany({
+              data: validSigs.map((s: any) => ({
+                reportId: parsedReportId,
+                userId: s.userId || null,
+                memberId: typeof s.memberId === 'number' ? s.memberId : null,
+                signatureImage: s.signatureImage
+              })),
+              skipDuplicates: true,
+            });
+          }
         }
 
         // 최종 결과 조회
@@ -7601,6 +7668,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   
 
+    // 진행 기록 생성 — (userId, courseId) 고유. 동시 첫 요청이 겹치면 upsert로 1건 유지
+    const createProgressSafe = (args: { data: any }) => prisma.userProgress.upsert({
+      where: { userId_courseId: { userId: args.data.userId, courseId: args.data.courseId } },
+      create: args.data,
+      update: { ...args.data, completed: args.data.completed || undefined },
+    });
     // 과정에 평가 문항이 있는지 — 있으면 평가 합격으로만 수료 처리
     const courseHasAssessment = async (courseId: string) =>
       (await prisma.assessment.count({ where: { courseId } })) > 0;
@@ -7660,7 +7733,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           console.log(`✅ Progress updated for user ${userId}, course ${courseId}`);
           res.json(updatedProgress);
         } else {
-          const newProgress = await prisma.userProgress.create({
+          const newProgress = await createProgressSafe({
             data: {
               userId,
               courseId,
@@ -7726,7 +7799,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const initProgress = progress || 0;
           const normalizedCompleted = completed === true
             || (!(await courseHasAssessment(courseId)) && (initStep === 3 || initProgress >= 100));
-          const newProgress = await prisma.userProgress.create({
+          const newProgress = await createProgressSafe({
             data: {
               userId,
               courseId,
@@ -8697,14 +8770,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       for (const template of scheduleTemplates) {
         const masterTokens = equipTokens(template.equipmentName);
 
-        const matchingEquipment = teamEquipments.find(eq =>
+        // 묶음 항목("탭핑기,스폿용접기")이 팀 장비 여러 개에 걸리면 수량 합산
+        const matchedEquipments = teamEquipments.filter(eq =>
           hasTokenOverlap(masterTokens, equipTokens(eq.equipmentName))
         );
 
-        if (matchingEquipment) {
+        if (matchedEquipments.length > 0) {
           requiredItems.push({
             equipmentName: template.equipmentName,
-            requiredPhotoCount: matchingEquipment.quantity,
+            requiredPhotoCount: matchedEquipments.reduce((sum, eq) => sum + (eq.quantity || 0), 0),
             inspectionDay: inspectionDay,
             displayOrder: template.displayOrder
           });
@@ -8810,9 +8884,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         for (const equipmentType of equipmentTypes) {
           const masterTokens = equipTokens2(equipmentType);
 
-          const teamEquipment = team.teamEquipments.find(eq =>
+          const matchedEquipments2 = team.teamEquipments.filter(eq =>
             hasTokenOverlap2(masterTokens, equipTokens2(eq.equipmentName))
           );
+          // 묶음 항목이 여러 장비에 걸리면 수량 합산 (required-items와 동일 기준)
+          const teamEquipment = matchedEquipments2.length > 0
+            ? { ...matchedEquipments2[0], quantity: matchedEquipments2.reduce((sum, eq) => sum + (eq.quantity || 0), 0) }
+            : undefined;
 
           if (!teamEquipment) {
             equipmentStatus[equipmentType] = {

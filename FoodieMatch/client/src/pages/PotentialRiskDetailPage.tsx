@@ -16,6 +16,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks/useConfirm';
 import { apiRequest } from '@/lib/queryClient';
 import { PhotoDropzone } from '@/components/PhotoDropzone';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { ArrowLeft, Save, Trash2, CheckCircle2, Clock, AlertTriangle, Pencil, X, ChevronLeft, ChevronRight, ZoomIn } from 'lucide-react';
 
 export default function PotentialRiskDetailPage() {
@@ -292,14 +293,14 @@ export default function PotentialRiskDetailPage() {
                   </div>
                   <div className="md:col-span-2">
                     <Label>담당부서 *</Label>
-                    <Select value={editAssignedTeamId} onValueChange={setEditAssignedTeamId}>
-                      <SelectTrigger><SelectValue placeholder="담당부서 선택" /></SelectTrigger>
-                      <SelectContent className="max-h-[320px]">
-                        {teams.filter(t => t.site === editSite).map(t => (
-                          <SelectItem key={t.id} value={String(t.id)}>{t.name}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect
+                      options={teams.filter(t => t.site === editSite).map(t => ({ value: String(t.id), label: t.name, keywords: t.name }))}
+                      value={editAssignedTeamId || null}
+                      onChange={(v) => setEditAssignedTeamId(v || '')}
+                      placeholder="담당부서 선택"
+                      searchPlaceholder="부서명 검색"
+                      emptyText="검색 결과가 없습니다"
+                    />
                   </div>
                 </div>
                 <PhotoDropzone label="현장 사진" value={editSitePhotos} onChange={setEditSitePhotos} />

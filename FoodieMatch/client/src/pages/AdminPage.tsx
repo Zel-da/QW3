@@ -205,8 +205,8 @@ export default function AdminPage() {
 
   const deleteMutation = useMutation({
     mutationFn: deleteUser,
-    onSuccess: () => {
-      toast({ title: '성공', description: '사용자가 삭제되었습니다.' });
+    onSuccess: (data: any) => {
+      toast({ title: data?.softDeleted ? '비활성화 처리' : '성공', description: data?.message || '사용자가 삭제되었습니다.' });
       invalidateUserCaches();
     },
     onError: (error: Error) => {
