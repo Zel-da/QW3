@@ -29,6 +29,7 @@ interface Team {
   name: string;
   site: string;
   factoryId: number | null;
+  leaderId?: string | null;
 }
 
 interface RequiredItem {
@@ -545,7 +546,21 @@ export default function SafetyInspectionPage() {
     },
   });
 
+  // 서버(canEditTeamInspection)와 같은 기준 — 다른 팀은 조회만 (사진 올리고 저장 단계에서 403 나던 문제)
+  const selectedTeamObj = teams.find((t) => t.id === selectedTeam);
+  const userSiteList = [user?.site, ...((user as any)?.sites || [])].filter(Boolean) as string[];
+  const canEditSelected = !!selectedTeam && (
+    user?.role === 'ADMIN' || user?.role === 'SAFETY_TEAM'
+    || user?.teamId === selectedTeam
+    || selectedTeamObj?.leaderId === user?.id
+    || (user?.role === 'EXECUTIVE_LEADER' && !!selectedTeamObj?.site && userSiteList.includes(selectedTeamObj.site))
+  );
+
   const handleSave = () => {
+    if (!canEditSelected) {
+      toast({ title: '저장할 수 없습니다', description: '본인 팀(또는 담당 팀)의 안전점검만 저장할 수 있습니다.', variant: 'destructive' });
+      return;
+    }
     // 필수 사진 검증
     const progress = getProgress();
 
@@ -966,7 +981,10 @@ export default function SafetyInspectionPage() {
 
             {/* 저장 버튼 - 미완료도 저장 가능 */}
             <div className="flex justify-end gap-3 mt-6">
-              <Button onClick={handleSave} disabled={saveMutation.isPending} className="h-12 w-full sm:w-auto min-w-[160px]">
+              {!canEditSelected && (
+                <p className="text-sm text-amber-700">다른 팀 점검은 조회만 가능합니다.</p>
+              )}
+              <Button onClick={handleSave} disabled={saveMutation.isPending || !canEditSelected} className="h-12 w-full sm:w-auto min-w-[160px]">
                 <Save className="h-4 w-4 mr-2" />
                 {saveMutation.isPending ? '저장 중...' : isFullyCompleted ? '저장하기' : `저장하기 (${progress.completed}/${progress.total})`}
               </Button>

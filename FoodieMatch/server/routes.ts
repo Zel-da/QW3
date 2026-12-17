@@ -338,6 +338,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const path = req.path;
         const allowed = path.startsWith('/auth/')
           || path === '/admin/impersonate/exit'  // 관리자가 승인대기 계정으로 테스트 로그인한 경우 복귀 허용
+          || ((req.method === 'GET' || req.method === 'PUT') && path === `/users/${su.id}`)  // 본인 프로필 조회·수정
           || (req.method === 'GET' && PENDING_GET_ALLOW.some(pre => path === pre || path.startsWith(pre + '/') || path.startsWith(pre + '?') || (pre.endsWith('/') && path.startsWith(pre))))
           || (req.method === 'POST' && /^\/notices\/[^/]+\/mark-read$/.test(path));
         if (!allowed) return res.status(403).json({ message: "관리자 승인 후 이용할 수 있습니다." });
@@ -8621,8 +8622,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const canEditTeamInspection = async (user: any, teamId: number) => {
     if (['ADMIN', 'SAFETY_TEAM'].includes(user.role)) return true;
     if (user.teamId === teamId) return true;
-    const t = await prisma.team.findUnique({ where: { id: teamId }, select: { leaderId: true } });
-    return t?.leaderId === user.id;
+    const t = await prisma.team.findUnique({ where: { id: teamId }, select: { leaderId: true, site: true } });
+    if (t?.leaderId === user.id) return true;
+    // 임원팀장은 같은 현장 팀 대리 입력 허용 (월별 결재 요청과 같은 기준)
+    if (user.role === 'EXECUTIVE_LEADER' && t?.site) {
+      const userSites = [user.site, ...(Array.isArray(user.sites) ? user.sites : String(user.sites || '').split(','))]
+        .map((x: any) => String(x || '').trim()).filter(Boolean);
+      return userSites.includes(t.site);
+    }
+    return false;
   };
   const parsePhotos = (p: any): any[] => Array.isArray(p) ? p : (typeof p === 'string' && p ? (() => { try { return JSON.parse(p); } catch { return []; } })() : []);
 

@@ -179,7 +179,7 @@ export default function DashboardHomePage() {
       if (!res.ok) return [];
       return res.json();
     },
-    enabled: !!user,
+    enabled: !!user && user.role !== 'PENDING',  // 승인 대기 사용자는 서버에서 403
   });
 
   // 잠재위험 팀별 요약 (메인 상단 2~3줄 표시용)
@@ -196,7 +196,7 @@ export default function DashboardHomePage() {
       if (!res.ok) throw new Error('잠재위험 통계 조회 실패');
       return res.json();
     },
-    enabled: !!user,
+    enabled: !!user && user.role !== 'PENDING',  // 승인 대기 사용자는 서버에서 403
   });
 
   const [showNoticePopup, setShowNoticePopup] = useState(false);

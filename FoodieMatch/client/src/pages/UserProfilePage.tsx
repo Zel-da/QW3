@@ -130,6 +130,7 @@ export default function UserProfilePage() {
 
   const [name, setName] = useState('');
   const [site, setSite] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isInitialized, setIsInitialized] = useState(false);
@@ -147,6 +148,7 @@ export default function UserProfilePage() {
     onSuccess: async () => {
       toast({ title: '성공', description: '사용자 정보가 성공적으로 업데이트되었습니다.' });
       await queryClient.invalidateQueries({ queryKey: ['userProfile', currentUser?.id] });
+      setCurrentPassword('');
       setPassword('');
       setConfirmPassword('');
     },
@@ -159,7 +161,9 @@ export default function UserProfilePage() {
     e.preventDefault();
     if (!currentUser?.id) return;
 
-    const userData: { name: string, site: string, password?: string } = { name, site };
+    const isAdmin = currentUser.role === 'ADMIN';
+    // 현장 변경은 관리자만 가능 (서버도 관리자 외 현장 값은 무시)
+    const userData: { name: string, site?: string, password?: string, currentPassword?: string } = isAdmin ? { name, site } : { name };
     if (password) {
       // 비밀번호 검증: 8자 이상, 영문, 숫자, 특수문자 포함
       if (password.length < 8) {
@@ -182,7 +186,12 @@ export default function UserProfilePage() {
         toast({ title: '오류', description: '비밀번호가 일치하지 않습니다.', variant: 'destructive' });
         return;
       }
+      if (!isAdmin && !currentPassword) {
+        toast({ title: '오류', description: '비밀번호를 바꾸려면 현재 비밀번호를 입력해주세요.', variant: 'destructive' });
+        return;
+      }
       userData.password = password;
+      if (currentPassword) userData.currentPassword = currentPassword;
     }
 
     updateMutation.mutate({ userId: currentUser.id, userData });
@@ -246,8 +255,8 @@ export default function UserProfilePage() {
                     </div>
                     <div className="space-y-2 max-w-md">
                         <Label htmlFor="site">소속 현장</Label>
-                        <Select onValueChange={setSite} value={site}>
-                            <SelectTrigger id="site" className="w-[180px]">
+                        <Select onValueChange={setSite} value={site} disabled={currentUser?.role !== 'ADMIN'}>
+                            <SelectTrigger id="site" className="w-[180px]" title={currentUser?.role !== 'ADMIN' ? '소속 현장 변경은 관리자에게 요청하세요' : undefined}>
                                 <SelectValue placeholder="현장 선택" />
                             </SelectTrigger>
                             <SelectContent>
@@ -263,6 +272,12 @@ export default function UserProfilePage() {
                 <div className="space-y-4">
                     <h3 className="text-lg font-medium text-primary">보안</h3>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {currentUser?.role !== 'ADMIN' && (
+                          <div className="space-y-2 md:col-span-2 max-w-md">
+                              <Label htmlFor="currentPassword">현재 비밀번호 (비밀번호 변경 시 필수)</Label>
+                              <Input id="currentPassword" type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="변경할 경우에만 입력" />
+                          </div>
+                        )}
                         <div className="space-y-2">
                             <Label htmlFor="password">새 비밀번호 (8자 이상, 영문+숫자+특수문자)</Label>
                             <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="변경할 경우에만 입력" />
