@@ -835,6 +835,8 @@ model PotentialRisk {
   @@index([assignedTeamId])
   @@index([status])
   @@index([discoveredAt])
+  @@index([assignedTeamId, isCompleted])
+  @@index([site, discoveredAt])
   @@map("PotentialRisks")
 }
 
@@ -901,6 +903,8 @@ model RiskAssessment {
   @@index([processId])
   @@index([status])
   @@index([createdAt])
+  @@index([teamId, status])
+  @@index([approverId, status])
   @@map("RiskAssessments")
 }
 
@@ -976,6 +980,7 @@ model RAEvaluation {
   responsibleTeam   Team?          @relation("RAEvaluationTeam", fields: [responsibleTeamId], references: [id], onDelete: SetNull)
 
   @@index([assessmentId])
+  @@index([responsibleTeamId])
   @@map("RAEvaluations")
 }
 
@@ -1000,6 +1005,7 @@ model RAImprovement {
   responsibleTeam   Team?          @relation("RAImprovementTeam", fields: [responsibleTeamId], references: [id], onDelete: SetNull)
 
   @@index([assessmentId])
+  @@index([responsibleTeamId])
   @@map("RAImprovements")
 }
 
