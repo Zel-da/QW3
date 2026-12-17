@@ -11297,7 +11297,7 @@ ${JSON.stringify(toolResults, null, 2)}
       const { site } = req.query;
       const whereBase: any = {};
       if (site) whereBase.site = site as string;
-      const [total, completed, byTeam] = await Promise.all([
+      const [total, completed, byTeamTotal, byTeamCompleted] = await Promise.all([
         prisma.potentialRisk.count({ where: whereBase }),
         prisma.potentialRisk.count({ where: { ...whereBase, isCompleted: true } }),
         prisma.potentialRisk.groupBy({
@@ -11305,17 +11305,31 @@ ${JSON.stringify(toolResults, null, 2)}
           where: whereBase,
           _count: { _all: true },
         }),
+        prisma.potentialRisk.groupBy({
+          by: ['assignedTeamId'],
+          where: { ...whereBase, isCompleted: true },
+          _count: { _all: true },
+        }),
       ]);
-      const teamIds = byTeam.map(b => b.assignedTeamId);
+      const teamIds = byTeamTotal.map(b => b.assignedTeamId);
       const teams = await prisma.team.findMany({ where: { id: { in: teamIds } }, select: { id: true, name: true, site: true } });
       const teamMap = new Map(teams.map(t => [t.id, t]));
-      const perTeam = byTeam.map(b => ({
-        teamId: b.assignedTeamId,
-        teamName: teamMap.get(b.assignedTeamId)?.name || '-',
-        site: teamMap.get(b.assignedTeamId)?.site || '-',
-        total: b._count._all,
-      }));
-      res.json({ total, completed, completionRate: total ? Math.round((completed / total) * 100) : 0, perTeam });
+      const completedMap = new Map(byTeamCompleted.map(b => [b.assignedTeamId, b._count._all]));
+      const perTeam = byTeamTotal
+        .map(b => {
+          const t = b._count._all;
+          const c = completedMap.get(b.assignedTeamId) || 0;
+          return {
+            teamId: b.assignedTeamId,
+            teamName: teamMap.get(b.assignedTeamId)?.name || '-',
+            site: teamMap.get(b.assignedTeamId)?.site || '-',
+            total: t,
+            completed: c,
+            pending: t - c,
+          };
+        })
+        .sort((a, b) => b.total - a.total);
+      res.json({ total, completed, pending: total - completed, completionRate: total ? Math.round((completed / total) * 100) : 0, perTeam });
     } catch (error) {
       console.error('Failed to get potential-risk stats:', error);
       res.status(500).json({ message: '통계 조회 실패' });

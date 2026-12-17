@@ -165,6 +165,39 @@ export default function DashboardHomePage() {
     enabled: !!user,
   });
 
+  // 내가 승인해야 할 결재 — 홈 상단 카드로 바로 접근
+  const { data: pendingApprovals = [] } = useQuery<Array<{
+    id: string;
+    requestedAt: string;
+    requester?: { name?: string | null; username: string };
+    monthlyReport?: { year: number; month: number; teamId: number };
+  }>>({
+    queryKey: ['approvals-pending-home'],
+    queryFn: async () => {
+      const res = await fetch('/api/approvals/pending', { credentials: 'include' });
+      if (!res.ok) return [];
+      return res.json();
+    },
+    enabled: !!user,
+  });
+
+  // 잠재위험 팀별 요약 (메인 상단 2~3줄 표시용)
+  const { data: potentialRiskStats } = useQuery<{
+    total: number;
+    completed: number;
+    pending: number;
+    completionRate: number;
+    perTeam: Array<{ teamId: number; teamName: string; site: string; total: number; completed: number; pending: number }>;
+  }>({
+    queryKey: ['potential-risks-stats-home'],
+    queryFn: async () => {
+      const res = await fetch('/api/potential-risks/stats', { credentials: 'include' });
+      if (!res.ok) throw new Error('잠재위험 통계 조회 실패');
+      return res.json();
+    },
+    enabled: !!user,
+  });
+
   const [showNoticePopup, setShowNoticePopup] = useState(false);
   const [enlargedImage, setEnlargedImage] = useState<string | null>(null);
 
@@ -574,6 +607,77 @@ export default function DashboardHomePage() {
             {user?.name || user?.username}님, 환영합니다
           </p>
         </div>
+
+        {/* 내가 승인해야 할 결재 — 상단 노란 배너 */}
+        {pendingApprovals.length > 0 && (
+          <div className="mb-4 max-w-6xl mx-auto">
+            <Link href="/approval-history">
+              <div className="rounded-lg border-2 border-yellow-300 bg-yellow-50 p-3 md:p-4 flex items-center gap-3 cursor-pointer hover:bg-yellow-100 transition-colors">
+                <Clock className="w-5 h-5 md:w-6 md:h-6 text-yellow-600 flex-shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm md:text-base font-semibold text-yellow-900">
+                    결재 대기 {pendingApprovals.length}건
+                  </p>
+                  <p className="text-xs md:text-sm text-yellow-800 truncate">
+                    {pendingApprovals.slice(0, 3).map(a =>
+                      `${a.requester?.name || a.requester?.username}님 (${a.monthlyReport?.year}-${String(a.monthlyReport?.month).padStart(2, '0')})`
+                    ).join(', ')}
+                    {pendingApprovals.length > 3 && ` 외 ${pendingApprovals.length - 3}건`}
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-yellow-600 flex-shrink-0" />
+              </div>
+            </Link>
+          </div>
+        )}
+
+        {/* 잠재위험 요약 — 메인 상단 2~3줄 가로 스크롤 테이블 */}
+        {potentialRiskStats && potentialRiskStats.total > 0 && (
+          <div className="mb-4 md:mb-6 max-w-6xl mx-auto">
+            <div className="rounded-lg border bg-white p-3 md:p-4 shadow-sm">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-sm md:text-base font-semibold flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 text-red-500" />
+                  잠재위험 개선 현황
+                </h3>
+                <Link href="/potential-risks" className="text-xs text-blue-600 hover:underline">
+                  전체 보기 →
+                </Link>
+              </div>
+              <div className="flex items-center gap-4 text-sm mb-2 flex-wrap">
+                <span className="text-muted-foreground">전체 <strong className="text-foreground">{potentialRiskStats.total}</strong></span>
+                <span className="text-green-700">완료 <strong>{potentialRiskStats.completed}</strong></span>
+                <span className="text-amber-700">미완료 <strong>{potentialRiskStats.pending}</strong></span>
+                <span className="text-muted-foreground">완료율 <strong className="text-foreground">{potentialRiskStats.completionRate}%</strong></span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs md:text-sm">
+                  <thead>
+                    <tr className="text-muted-foreground border-b">
+                      <th className="text-left py-1 pr-3 whitespace-nowrap">팀</th>
+                      <th className="text-right py-1 px-2 whitespace-nowrap">등록</th>
+                      <th className="text-right py-1 px-2 whitespace-nowrap">완료</th>
+                      <th className="text-right py-1 px-2 whitespace-nowrap">미개선</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {potentialRiskStats.perTeam.slice(0, 6).map(t => (
+                      <tr key={t.teamId} className="border-b border-slate-100 last:border-0">
+                        <td className="py-1 pr-3 whitespace-nowrap">
+                          <span className="text-muted-foreground mr-1">[{t.site}]</span>
+                          {t.teamName}
+                        </td>
+                        <td className="text-right py-1 px-2 tabular-nums">{t.total}</td>
+                        <td className="text-right py-1 px-2 tabular-nums text-green-700">{t.completed}</td>
+                        <td className="text-right py-1 px-2 tabular-nums text-amber-700">{t.pending}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* 메뉴 카드 그리드 - 데스크톱 4열, 마지막 로우가 4열 미만이면 가운데 정렬 */}
         <div className="grid grid-cols-2 md:grid-cols-8 gap-3 md:gap-6 max-w-6xl mx-auto">
