@@ -60,7 +60,7 @@ export function scheduleEducationReminders() {
         const completedProgress = await prisma.userProgress.findMany({
           where: {
             courseId: { in: activeCourses.map(c => c.id) },
-            currentStep: 3 // 완료 상태
+            completed: true // 완료 상태 (currentStep===3 또는 progress>=100도 completed=true로 자동 세팅됨)
           },
           select: { userId: true, courseId: true }
         });
@@ -421,7 +421,7 @@ async function sendEducationReminders() {
         userProgress: {
           none: {
             courseId: course.id,
-            currentStep: 3
+            completed: true
           }
         }
       } as any

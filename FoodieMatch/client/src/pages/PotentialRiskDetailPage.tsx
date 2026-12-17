@@ -196,10 +196,15 @@ export default function PotentialRiskDetailPage() {
         </div>
 
         {/* 안전팀 입력란 — 조회 or 수정 모드 */}
-        <Card className="mb-4">
+        <Card className={`mb-4 ${isSafetyTeam ? 'border-blue-200' : 'border-slate-200 bg-slate-50/50'}`}>
           <CardHeader>
             <div className="flex items-center justify-between flex-wrap gap-2">
-              <CardTitle className="text-base">안전팀 입력란</CardTitle>
+              <CardTitle className="text-base">
+                안전팀 입력란
+                {!isSafetyTeam && (
+                  <span className="ml-2 text-xs text-muted-foreground font-normal">(읽기 전용 — 안전팀만 수정 가능)</span>
+                )}
+              </CardTitle>
               <div className="flex items-center gap-2">
                 <span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${risk.site === '아산' ? 'bg-orange-100 text-orange-700' : 'bg-blue-100 text-blue-700'}`}>{risk.site}</span>
                 {risk.status === 'COMPLETED' ? (
@@ -316,9 +321,16 @@ export default function PotentialRiskDetailPage() {
         </Card>
 
         {/* 담당부서 회신 */}
-        <Card>
+        <Card className={canReply ? 'border-green-200' : 'border-slate-200 bg-slate-50/50'}>
           <CardHeader>
-            <CardTitle className="text-base">담당부서 회신란 {!canReply && <span className="text-xs text-muted-foreground">(담당 부서 팀장/안전팀만 작성 가능)</span>}</CardTitle>
+            <CardTitle className="text-base">
+              담당부서 회신란
+              {canReply ? (
+                <span className="ml-2 text-xs text-green-700 font-normal">(작성 가능 — 담당 부서 팀장 또는 안전팀)</span>
+              ) : (
+                <span className="ml-2 text-xs text-muted-foreground font-normal">(담당 부서 팀장·안전팀만 작성 가능)</span>
+              )}
+            </CardTitle>
             {risk.repliedBy && (
               <CardDescription>
                 회신자: {risk.repliedBy.name || risk.repliedBy.username} · 최근 수정: {new Date(risk.updatedAt).toLocaleString('ko-KR')}

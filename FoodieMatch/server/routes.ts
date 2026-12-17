@@ -7556,44 +7556,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
 
 
+        // 수료 기준 정규화 — currentStep===3 또는 progress>=100 이면 completed=true 자동 세팅
+        // (이전엔 클라이언트가 completed를 안 보내면 false로 남아 "미시작 75" 같은 카운트 왜곡 발생)
+        const normalizedCompleted = completed === true
+          || currentStep === 3
+          || (typeof progress === 'number' && progress >= 100);
+
         if (existingProgress) {
-
           const updatedProgress = await prisma.userProgress.update({
-
             where: { id: existingProgress.id },
-
             data: {
               progress,
-              completed,
+              completed: normalizedCompleted,
               currentStep,
               timeSpent: timeSpent !== undefined ? timeSpent : existingProgress.timeSpent,
               lastAccessed: new Date()
             },
-
           });
-
           console.log(`✅ Progress updated for user ${userId}, course ${courseId}`);
           res.json(updatedProgress);
-
         } else {
-
           const newProgress = await prisma.userProgress.create({
-
             data: {
               userId,
               courseId,
               progress,
-              completed,
+              completed: normalizedCompleted,
               currentStep,
               timeSpent: timeSpent || 0,
               lastAccessed: new Date()
             },
-
           });
-
           console.log(`✅ Progress created for user ${userId}, course ${courseId}`);
           res.json(newProgress);
-
         }
 
       } catch (error) {
@@ -7625,26 +7620,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
           // 기존 값보다 큰 경우에만 업데이트 (진행률 보호)
           const newTimeSpent = timeSpent !== undefined ? Math.max(timeSpent, existingProgress.timeSpent) : existingProgress.timeSpent;
           const newProgress = progress !== undefined ? Math.max(progress, existingProgress.progress) : existingProgress.progress;
+          const newStep = currentStep !== undefined ? Math.max(currentStep, existingProgress.currentStep) : existingProgress.currentStep;
+          const normalizedCompleted = existingProgress.completed
+            || completed === true
+            || newStep === 3
+            || (typeof newProgress === 'number' && newProgress >= 100);
 
           const updatedProgress = await prisma.userProgress.update({
             where: { id: existingProgress.id },
             data: {
               progress: newProgress,
-              completed: completed !== undefined ? completed : existingProgress.completed,
-              currentStep: currentStep !== undefined ? Math.max(currentStep, existingProgress.currentStep) : existingProgress.currentStep,
+              completed: normalizedCompleted,
+              currentStep: newStep,
               timeSpent: newTimeSpent,
               lastAccessed: new Date()
             },
           });
           res.json(updatedProgress);
         } else {
+          const initStep = currentStep || 1;
+          const initProgress = progress || 0;
+          const normalizedCompleted = completed === true || initStep === 3 || initProgress >= 100;
           const newProgress = await prisma.userProgress.create({
             data: {
               userId,
               courseId,
-              progress: progress || 0,
-              completed: completed || false,
-              currentStep: currentStep || 1,
+              progress: initProgress,
+              completed: normalizedCompleted,
+              currentStep: initStep,
               timeSpent: timeSpent || 0,
               lastAccessed: new Date()
             },
