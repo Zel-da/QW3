@@ -212,6 +212,8 @@ export default function CourseContentPage() {
     if (!progressLoaded) return; // Wait until progress is loaded
 
     const interval = setInterval(() => {
+      // 탭이 백그라운드(다른 탭·최소화)일 땐 학습시간 미적립 — 창만 열어두고 이수되는 것 방지
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       setTimeSpent(prevTime => prevTime + 1);
     }, PROGRESS_TIMER_INTERVAL);
 

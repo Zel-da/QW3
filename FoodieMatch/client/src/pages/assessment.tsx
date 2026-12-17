@@ -16,7 +16,7 @@ interface AssessmentQuestion {
   id: string;
   question: string;
   options: string;
-  correctAnswer: number;
+  // 정답은 서버가 내려주지 않음 (문항별 확인 API로 피드백)
 }
 
 interface AssessmentResult {
@@ -30,41 +30,11 @@ const fetchAssessments = async (courseId: string): Promise<AssessmentQuestion[]>
   return data || [];
 };
 
+// 채점·수료 처리·수료증 발급은 모두 서버에서 (답안만 전송)
 const submitAssessment = async ({ courseId, userId, answers }: { courseId: string; userId: string; answers: { [key: string]: string } }) => {
-  const { data: questions } = await axios.get(`/api/courses/${courseId}/assessments`);
-  let score = 0;
-  questions.forEach((q: AssessmentQuestion) => {
-    if (parseInt(answers[q.id]) === q.correctAnswer) {
-      score++;
-    }
-  });
-
-  const passed = (score / questions.length) >= 0.6;
-
-  if (passed) {
-    // 합격: completed true, currentStep 3
-    await axios.put(`/api/users/${userId}/progress/${courseId}`, {
-      progress: 100,
-      completed: true,
-      currentStep: 3, // Assessment completed
-    });
-  } else {
-    // 불합격: progress 100 유지 (영상 시청 완료 상태 유지)
-    await axios.put(`/api/users/${userId}/progress/${courseId}`, {
-      progress: 100,
-      completed: false,
-      currentStep: 2, // 교육은 완료, 평가는 미통과
-    });
-  }
-
-  await axios.post(`/api/users/${userId}/assessments/${courseId}`, {
-    score,
-    totalQuestions: questions.length,
-    passed,
-    attemptNumber: 1, // This could be incremented based on previous attempts
-  });
-
-  return { passed, score, totalQuestions: questions.length };
+  const numericAnswers = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, parseInt(v)]));
+  const { data } = await axios.post(`/api/users/${userId}/assessments/${courseId}`, { answers: numericAnswers });
+  return { passed: !!data.passed, score: data.score, totalQuestions: data.totalQuestions } as AssessmentResult;
 };
 
 export default function AssessmentPage() {
@@ -92,22 +62,29 @@ export default function AssessmentPage() {
       queryClient.invalidateQueries({ queryKey: ['userAssessments', user?.id] });
       queryClient.invalidateQueries({ queryKey: ['userProgress', user?.id, courseId] });
       queryClient.invalidateQueries({ queryKey: ['userCertificates', user?.id] });
+      // 대시보드·과정 화면·내 이수증이 쓰는 키도 갱신 (staleTime 10분이라 안 하면 미수료로 보임)
+      queryClient.invalidateQueries({ queryKey: ['/api/users', user?.id] });
+      queryClient.invalidateQueries({ queryKey: ['userProgress', user?.id] });
     },
     onError: (error) => {
       toast({ title: "오류", description: "평가 제출 중 오류가 발생했습니다.", variant: "destructive" });
     }
   });
 
-  const handleAnswerChange = (questionId: string, value: string, correctAnswer: number) => {
+  const handleAnswerChange = async (questionId: string, value: string) => {
     setAnswers(prev => ({ ...prev, [questionId]: value }));
 
-    // 즉시 피드백: O/X 표시
-    const selectedIndex = parseInt(value);
-    const isCorrect = selectedIndex === correctAnswer;
-    setFeedback(prev => ({
-      ...prev,
-      [questionId]: { isCorrect, correctAnswer }
-    }));
+    // 즉시 피드백: 선택한 문항만 서버에 정답 확인
+    try {
+      const { data } = await axios.post(`/api/courses/${courseId}/assessments/${questionId}/check`, { answer: parseInt(value) });
+      setFeedback(prev => ({
+        ...prev,
+        [questionId]: { isCorrect: !!data.isCorrect, correctAnswer: data.correctAnswer }
+      }));
+    } catch {
+      toast({ title: "정답 확인 실패", description: "네트워크를 확인하고 다시 선택해주세요.", variant: "destructive" });
+      setAnswers(prev => { const n = { ...prev }; delete n[questionId]; return n; });
+    }
   };
 
   const handleSubmit = () => {
@@ -158,7 +135,7 @@ export default function AssessmentPage() {
 
                       {/* 선택지 */}
                       <RadioGroup
-                        onValueChange={(value) => handleAnswerChange(question.id, value, question.correctAnswer)}
+                        onValueChange={(value) => handleAnswerChange(question.id, value)}
                         disabled={!!questionFeedback}
                         className="ml-10"
                       >

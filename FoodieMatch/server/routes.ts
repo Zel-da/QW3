@@ -1305,8 +1305,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       // Fetch all users with their basic info — 교육 수강 대상(isEducationTarget=true)만.
       // 임원·결재자처럼 수강 대상이 아닌 사용자는 관리자가 플래그로 제외 가능.
+      // 활성 사용자만 (비활성화·승인대기 제외), 비활성 팀 소속 제외 (팀 미배정은 포함)
       const users = await prisma.user.findMany({
-        where: { isEducationTarget: true },
+        where: {
+          isEducationTarget: true,
+          status: 'ACTIVE',
+          role: { not: 'PENDING' },
+          OR: [{ teamId: null }, { team: { isActive: true } }],
+        } as any,
         select: {
           id: true,
           username: true,
@@ -1338,8 +1344,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         orderBy: { createdAt: 'desc' }
       });
 
-      // Fetch all user progress records
+      // 집계 대상 사용자 것만 (대상 외 사용자 기록이 섞여 이수율이 100% 넘던 문제)
+      const targetUserIds = users.map(u => u.id);
       const allProgress = await prisma.userProgress.findMany({
+        where: { userId: { in: targetUserIds } },
         select: {
           userId: true,
           courseId: true,
@@ -1350,8 +1358,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       });
 
-      // Fetch all assessment results
       const allAssessments = await prisma.userAssessment.findMany({
+        where: { userId: { in: targetUserIds } },
         select: {
           userId: true,
           courseId: true,
@@ -2326,7 +2334,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // 안전점검 생성 (매월 4일)
-  app.post("/api/safety-inspections", requireAuth, requireRole('TEAM_LEADER', 'EXECUTIVE_LEADER', 'ADMIN', 'SAFETY_TEAM'), async (req, res) => {
+  // (구버전 경로 — 클라이언트 미사용, 팀 검증 없음 → 관리자 전용)
+  app.post("/api/safety-inspections", requireAuth, requireRole('ADMIN'), async (req, res) => {
     try {
       const { teamId, year, month, inspectionDate } = req.body;
 
@@ -2367,7 +2376,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // 안전점검 완료 처리
-  app.put("/api/safety-inspections/:inspectionId", requireAuth, requireRole('TEAM_LEADER', 'EXECUTIVE_LEADER', 'ADMIN', 'SAFETY_TEAM'), async (req, res) => {
+  // (구버전 경로 — 클라이언트 미사용, 팀 검증 없음 → 관리자 전용)
+  app.put("/api/safety-inspections/:inspectionId", requireAuth, requireRole('ADMIN'), async (req, res) => {
     try {
       const { inspectionId } = req.params;
       const { isCompleted } = req.body;
@@ -2392,7 +2402,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // 안전점검 항목(사진) 추가
-  app.post("/api/safety-inspections/:inspectionId/items", requireAuth, requireRole('TEAM_LEADER', 'EXECUTIVE_LEADER', 'ADMIN', 'SAFETY_TEAM'), upload.single('photo'), async (req, res) => {
+  // (구버전 경로 — 클라이언트 미사용, 팀 검증 없음 → 관리자 전용)
+  app.post("/api/safety-inspections/:inspectionId/items", requireAuth, requireRole('ADMIN'), upload.single('photo'), async (req, res) => {
     try {
       const { inspectionId } = req.params;
       const { equipmentName, remarks } = req.body;
@@ -2440,7 +2451,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // 안전점검 항목(사진) 삭제
-  app.delete("/api/safety-inspections/items/:itemId", requireAuth, requireRole('TEAM_LEADER', 'EXECUTIVE_LEADER', 'ADMIN', 'SAFETY_TEAM'), async (req, res) => {
+  // (구버전 경로 — 클라이언트 미사용, 팀 검증 없음 → 관리자 전용)
+  app.delete("/api/safety-inspections/items/:itemId", requireAuth, requireRole('ADMIN'), async (req, res) => {
     try {
       const { itemId } = req.params;
 
@@ -3476,6 +3488,42 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // ===== 안전점검 공통 판정 (점검 페이지·대시보드·현황이 같은 기준을 쓰도록) =====
+  // 장비명 토큰 정규화: "탭핑기,스폿용접기 점검" → {탭핑기, 스폿용접기}. 부분 문자열이 아닌 토큰 교집합으로 매칭
+  const inspEquipTokens = (name: string): Set<string> => {
+    const base = name.replace(/ ?점검$/, '').trim();
+    return new Set(base.split(/[,/]/).map(t => t.replace(/\s/g, '').toLowerCase()).filter(Boolean));
+  };
+  const inspTokenOverlap = (a: Set<string>, b: Set<string>) => {
+    for (const x of Array.from(a)) if (b.has(x)) return true;
+    return false;
+  };
+  // 팀·월의 필수 점검 항목 + 점검일 (팀 장비 × 공장 월간 점검 일정, 묶음 항목은 수량 합산)
+  const computeRequiredInspection = async (teamId: number, month: number) => {
+    const team = await prisma.team.findUnique({ where: { id: teamId }, select: { factoryId: true } });
+    if (!team?.factoryId) return null;
+    const [teamEquipments, scheduleTemplates, dayRow] = await Promise.all([
+      prisma.teamEquipment.findMany({ where: { teamId } }),
+      prisma.inspectionScheduleTemplate.findMany({ where: { factoryId: team.factoryId, month }, orderBy: { displayOrder: 'asc' } }),
+      prisma.monthlyInspectionDay.findUnique({ where: { factoryId_month: { factoryId: team.factoryId, month } } }),
+    ]);
+    const inspectionDay = dayRow?.inspectionDay || 4;
+    const items: Array<{ equipmentName: string; requiredPhotoCount: number; inspectionDay: number; displayOrder: number }> = [];
+    for (const template of scheduleTemplates) {
+      const masterTokens = inspEquipTokens(template.equipmentName);
+      const matched = teamEquipments.filter(eq => inspTokenOverlap(masterTokens, inspEquipTokens(eq.equipmentName)));
+      if (matched.length > 0) {
+        items.push({
+          equipmentName: template.equipmentName,
+          requiredPhotoCount: matched.reduce((sum, eq) => sum + (eq.quantity || 0), 0),
+          inspectionDay,
+          displayOrder: template.displayOrder,
+        });
+      }
+    }
+    return { items, inspectionDay };
+  };
+
   // DASHBOARD STATS (대시보드 통계)
   app.get("/api/dashboard/stats", requireAuth, async (req, res) => {
     try {
@@ -3591,12 +3639,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let dueDate = `${thisYear}-${String(thisMonth).padStart(2, '0')}-04`;
 
       if (userTeamId) {
-        // 팀의 장비 보유 여부 확인 - 장비가 없으면 점검 대상이 아니므로 자동 완료
-        const teamEquipmentCount = await prisma.teamEquipment.count({
-          where: { teamId: userTeamId }
-        });
+        // 점검 페이지와 같은 기준: 이번 달 점검 일정에 해당하는 장비가 없으면 점검 대상 아님 → 완료
+        const required = await computeRequiredInspection(userTeamId, thisMonth);
+        if (required) {
+          dueDate = `${thisYear}-${String(thisMonth).padStart(2, '0')}-${String(required.inspectionDay).padStart(2, '0')}`;
+        }
 
-        if (teamEquipmentCount === 0) {
+        if (!required || required.items.length === 0) {
           thisMonthCompleted = true;
         } else {
           const inspection = await prisma.safetyInspection.findUnique({
@@ -7459,7 +7508,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // EDUCATION & COURSE MANAGEMENT
-  app.get("/api/courses", async (req, res) => {
+  app.get("/api/courses", requireAuth, async (req, res) => {
     try {
       const courses = await prisma.course.findMany({
         orderBy: { createdAt: 'desc' },
@@ -7586,7 +7635,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/courses/:courseId", async (req, res) => {
+  app.get("/api/courses/:courseId", requireAuth, async (req, res) => {
     try {
       const course = await prisma.course.findUnique({
         where: { id: req.params.courseId },
@@ -7671,11 +7720,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) { res.status(500).json({ message: "Failed to delete course" }); }
   });
 
-  app.get("/api/courses/:courseId/assessments", async (req, res) => {
+  // 평가 문항 — 정답(correctAnswer)은 관리자(편집용)에게만 내려줌. 학습자는 문항별 확인 API로 피드백
+  app.get("/api/courses/:courseId/assessments", requireAuth, async (req, res) => {
     try {
-      const assessments = await prisma.assessment.findMany({ where: { courseId: req.params.courseId } });
-      res.json(assessments || []); // Return empty array if null
+      const assessments = await prisma.assessment.findMany({ where: { courseId: req.params.courseId }, orderBy: { id: 'asc' } });
+      if (req.session.user!.role === 'ADMIN') return res.json(assessments || []);
+      res.json((assessments || []).map(({ correctAnswer, ...q }) => q));
     } catch (error) { res.status(500).json({ message: "Failed to fetch assessments" }); }
+  });
+
+  // 문항 1개 정답 확인 (즉시 피드백용) — 선택한 문항만 정답 공개, 전체 답안 일괄 노출 방지
+  app.post("/api/courses/:courseId/assessments/:questionId/check", requireAuth, async (req, res) => {
+    try {
+      const q = await prisma.assessment.findFirst({
+        where: { id: req.params.questionId, courseId: req.params.courseId },
+        select: { correctAnswer: true },
+      });
+      if (!q) return res.status(404).json({ message: "문항을 찾을 수 없습니다" });
+      const answer = Number(req.body?.answer);
+      res.json({ isCorrect: answer === q.correctAnswer, correctAnswer: q.correctAnswer });
+    } catch (error) { res.status(500).json({ message: "정답 확인 실패" }); }
   });
 
   // Admin-only: Update assessments
@@ -7800,19 +7864,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // - 평가(시험)가 있는 과정: 평가 합격(completed=true)으로만 수료. 영상 100%·3단계 도달만으로는 수료 아님
         // - 평가 없는 과정: currentStep===3 또는 progress>=100 이면 수료
         // - 한 번 수료한 기록은 되돌리지 않음
+        // 평가 있는 과정: 수료는 서버 채점(평가 제출)에서만 — 클라이언트 completed=true 무시
         const hasAssessment = await courseHasAssessment(courseId);
         const normalizedCompleted = existingProgress?.completed === true
-          || completed === true
-          || (!hasAssessment && (currentStep === 3 || (typeof progress === 'number' && progress >= 100)));
+          || (!hasAssessment && (completed === true || currentStep === 3 || (typeof progress === 'number' && progress >= 100)));
+        // 진행률·단계·학습시간은 감소하지 않음 (수료 후 다시 열어도 40%/2단계로 떨어지지 않게)
+        const safeProgress = Math.max(typeof progress === 'number' ? progress : 0, existingProgress?.progress ?? 0);
+        const safeStep = Math.max(typeof currentStep === 'number' ? currentStep : 1, existingProgress?.currentStep ?? 1);
 
         if (existingProgress) {
           const updatedProgress = await prisma.userProgress.update({
             where: { id: existingProgress.id },
             data: {
-              progress,
+              progress: safeProgress,
               completed: normalizedCompleted,
-              currentStep,
-              timeSpent: timeSpent !== undefined ? timeSpent : existingProgress.timeSpent,
+              currentStep: safeStep,
+              timeSpent: timeSpent !== undefined ? Math.max(timeSpent, existingProgress.timeSpent) : existingProgress.timeSpent,
               lastAccessed: new Date()
             },
           });
@@ -7866,8 +7933,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const newStep = currentStep !== undefined ? Math.max(currentStep, existingProgress.currentStep) : existingProgress.currentStep;
           const hasAssessment = await courseHasAssessment(courseId);
           const normalizedCompleted = existingProgress.completed
-            || completed === true
-            || (!hasAssessment && (newStep === 3 || (typeof newProgress === 'number' && newProgress >= 100)));
+            || (!hasAssessment && (completed === true || newStep === 3 || (typeof newProgress === 'number' && newProgress >= 100)));
 
           const updatedProgress = await prisma.userProgress.update({
             where: { id: existingProgress.id },
@@ -7883,8 +7949,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         } else {
           const initStep = currentStep || 1;
           const initProgress = progress || 0;
-          const normalizedCompleted = completed === true
-            || (!(await courseHasAssessment(courseId)) && (initStep === 3 || initProgress >= 100));
+          const normalizedCompleted = !(await courseHasAssessment(courseId))
+            && (completed === true || initStep === 3 || initProgress >= 100);
           const newProgress = await createProgressSafe({
             data: {
               userId,
@@ -7931,11 +7997,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/users/:userId/assessments/:courseId", requireAuth, requireOwnership(), async (req, res) => {
     try {
       const { userId, courseId } = req.params;
-      const { score, totalQuestions, passed, attemptNumber } = req.body;
+      // 채점은 서버에서 — 클라이언트가 보낸 score/passed는 신뢰하지 않음
+      const answers: Record<string, unknown> = (req.body && typeof req.body.answers === 'object' && req.body.answers) || {};
+      const questions = await prisma.assessment.findMany({ where: { courseId }, select: { id: true, correctAnswer: true } });
+      if (questions.length === 0) {
+        return res.status(400).json({ message: "평가 문항이 없는 과정입니다." });
+      }
+      const score = questions.reduce((acc, q) => acc + (Number(answers[q.id]) === q.correctAnswer ? 1 : 0), 0);
+      const totalQuestions = questions.length;
+      const passed = score / totalQuestions >= 0.6;
+      const attemptNumber = (await prisma.userAssessment.count({ where: { userId, courseId } })) + 1;
 
       // 평가 결과 저장
       const newAssessment = await prisma.userAssessment.create({
         data: { userId, courseId, score, totalQuestions, passed, attemptNumber }
+      });
+
+      // 진행 기록 갱신 — 합격 시에만 수료(completed). 불합격은 영상 시청 완료 상태(step 2) 유지, 기존 수료는 되돌리지 않음
+      const prevProgress = await prisma.userProgress.findUnique({ where: { userId_courseId: { userId, courseId } } });
+      await prisma.userProgress.upsert({
+        where: { userId_courseId: { userId, courseId } },
+        create: { userId, courseId, progress: 100, completed: passed, currentStep: passed ? 3 : 2, timeSpent: 0, lastAccessed: new Date() },
+        update: {
+          progress: 100,
+          completed: passed || !!prevProgress?.completed,
+          currentStep: passed ? 3 : Math.max(prevProgress?.currentStep ?? 2, 2),
+          lastAccessed: new Date(),
+        },
       });
 
       let certificate = null;
@@ -7956,16 +8044,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const randomSuffix = crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 6);
           const certificateNumber = `CERT-${dateStr}-${courseId.slice(0, 8)}-${randomSuffix}`;
 
-          // 수료증 생성
-          certificate = await prisma.certificate.create({
-            data: {
-              userId,
-              courseId,
-              certificateNumber,
-              certificateUrl: `/certs/${certificateNumber}.pdf`,
-              score
-            }
-          });
+          // 수료증 생성 (동시 제출로 이미 생성됐으면 기존 것 반환)
+          try {
+            certificate = await prisma.certificate.create({
+              data: {
+                userId,
+                courseId,
+                certificateNumber,
+                certificateUrl: `/certs/${certificateNumber}.pdf`,
+                score
+              }
+            });
+          } catch (e: any) {
+            if (e?.code !== 'P2002') throw e;
+            certificate = await prisma.certificate.findUnique({ where: { userId_courseId: { userId, courseId } } });
+          }
 
           console.log(`수료증 발급 완료: ${certificateNumber} (사용자: ${userId}, 과정: ${courseId})`);
         } else {
@@ -7976,7 +8069,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.status(201).json({
         assessment: newAssessment,
-        certificate: certificate
+        certificate: certificate,
+        passed, score, totalQuestions,
       });
     } catch (error) {
       console.error('Failed to create user assessment:', error);
@@ -7984,7 +8078,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/users/:userId/certificates", requireAuth, async (req, res) => {
+  app.get("/api/users/:userId/certificates", requireAuth, requireOwnership(), async (req, res) => {
     try {
       const certificates = await prisma.certificate.findMany({ where: { userId: req.params.userId }, include: { course: true } });
       res.json(certificates);
@@ -8003,6 +8097,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         },
       });
       if (!cert) return res.status(404).json({ message: '수료증을 찾을 수 없습니다.' });
+      const viewer = req.session.user!;
+      if (cert.userId !== viewer.id && !['ADMIN', 'SAFETY_TEAM'].includes(viewer.role)) {
+        return res.status(403).json({ message: '본인 수료증만 볼 수 있습니다.' });
+      }
       res.json(cert);
     } catch (error) {
       res.status(500).json({ message: '수료증 조회 실패' });
@@ -8350,11 +8448,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Create or update safety inspection
+  // 안전점검 팀 권한: ADMIN·SAFETY_TEAM은 전체, 팀장·임원팀장은 본인 소속 팀 또는 본인이 팀장인 팀만
+  const canEditTeamInspection = async (user: any, teamId: number) => {
+    if (['ADMIN', 'SAFETY_TEAM'].includes(user.role)) return true;
+    if (user.teamId === teamId) return true;
+    const t = await prisma.team.findUnique({ where: { id: teamId }, select: { leaderId: true } });
+    return t?.leaderId === user.id;
+  };
+  const parsePhotos = (p: any): any[] => Array.isArray(p) ? p : (typeof p === 'string' && p ? (() => { try { return JSON.parse(p); } catch { return []; } })() : []);
+
   app.post('/api/safety-inspections/upsert', requireAuth, requireRole('ADMIN', 'SAFETY_TEAM', 'TEAM_LEADER', 'EXECUTIVE_LEADER'), async (req, res) => {
     try {
-      const { teamId, year, month, inspectionDate, items, isCompleted } = req.body;
+      const { teamId, year, month, inspectionDate, items } = req.body;
 
-      if (!teamId || !year || !month || !inspectionDate || !items || items.length === 0) {
+      if (!teamId || !year || !month || !inspectionDate || !Array.isArray(items) || items.length === 0) {
         return res.status(400).json({ message: 'Missing required fields' });
       }
 
@@ -8362,70 +8469,49 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: '최대 15개의 기기만 점검 가능합니다.' });
       }
 
-      // Check if inspection already exists
-      const existingInspection = await prisma.safetyInspection.findUnique({
-        where: {
-          teamId_year_month: {
-            teamId: parseInt(teamId),
-            year: parseInt(year),
-            month: parseInt(month)
-          }
-        },
-        include: {
-          inspectionItems: true
-        }
-      });
+      const teamIdNum = parseInt(teamId), yearNum = parseInt(year), monthNum = parseInt(month);
+      if (!(await canEditTeamInspection(req.session.user!, teamIdNum))) {
+        return res.status(403).json({ message: '본인 팀의 안전점검만 저장할 수 있습니다.' });
+      }
 
-      let inspection;
-
-      if (existingInspection) {
-        // Update existing inspection — 트랜잭션으로 묶어 중간 실패 시 사진 전손실 방지
-        inspection = await prisma.$transaction(async (tx) => {
-          await tx.inspectionItem.deleteMany({ where: { inspectionId: existingInspection.id } });
-          return await tx.safetyInspection.update({
-            where: { id: existingInspection.id },
-            data: {
-              inspectionDate: new Date(inspectionDate),
-              isCompleted: isCompleted ?? true,
-              completedAt: isCompleted ? new Date() : null,
-              inspectionItems: {
-                create: items.map((item: any) => ({
-                  equipmentName: item.equipmentName,
-                  requiredPhotoCount: item.requiredPhotoCount || 0,
-                  photos: Array.isArray(item.photos) ? item.photos : (item.photos ? JSON.parse(item.photos) : []),
-                  remarks: item.remarks || null,
-                  isCompleted: item.isCompleted ?? false
-                }))
-              }
-            },
-            include: { inspectionItems: true }
-          });
-        });
-      } else {
-        // Create new inspection
-        inspection = await prisma.safetyInspection.create({
-          data: {
-            teamId: parseInt(teamId),
-            year: parseInt(year),
-            month: parseInt(month),
-            inspectionDate: new Date(inspectionDate),
-            isCompleted: isCompleted ?? true,
-            completedAt: isCompleted ? new Date() : null,
-            inspectionItems: {
-              create: items.map((item: any) => ({
-                equipmentName: item.equipmentName,
-                requiredPhotoCount: item.requiredPhotoCount || 0,
-                photos: Array.isArray(item.photos) ? item.photos : (item.photos ? JSON.parse(item.photos) : []),
-                remarks: item.remarks || null,
-                isCompleted: item.isCompleted ?? false
-              }))
-            }
-          },
-          include: {
-            inspectionItems: true
-          }
+      // 항목 정규화 — 완료 여부는 서버가 계산 (사진 수 >= 필요 수). 같은 장비명 중복은 마지막 것 사용
+      const byName = new Map<string, any>();
+      for (const item of items) {
+        if (!item?.equipmentName) continue;
+        const photos = parsePhotos(item.photos);
+        const required = Math.max(0, parseInt(item.requiredPhotoCount) || 0);
+        byName.set(item.equipmentName, {
+          equipmentName: item.equipmentName,
+          requiredPhotoCount: required,
+          photos,
+          remarks: item.remarks || null,
+          isCompleted: photos.length >= required,
         });
       }
+      const normalized = Array.from(byName.values());
+
+      const inspection = await prisma.$transaction(async (tx) => {
+        // 팀·연·월 고유 — upsert로 동시 첫 저장도 1건만
+        const base = await tx.safetyInspection.upsert({
+          where: { teamId_year_month: { teamId: teamIdNum, year: yearNum, month: monthNum } },
+          create: { teamId: teamIdNum, year: yearNum, month: monthNum, inspectionDate: new Date(inspectionDate), isCompleted: false },
+          update: { inspectionDate: new Date(inspectionDate) },
+        });
+        // 이번 요청에 포함된 장비만 교체 — 목록에서 빠진 장비(점검 일정 변경 등)의 기존 사진은 보존
+        await tx.inspectionItem.deleteMany({
+          where: { inspectionId: base.id, equipmentName: { in: normalized.map(i => i.equipmentName) } },
+        });
+        await tx.inspectionItem.createMany({
+          data: normalized.map(i => ({ ...i, inspectionId: base.id })),
+        });
+        // 점검 완료 = 이번에 요구된 장비가 모두 완료
+        const allDone = normalized.every(i => i.isCompleted);
+        return tx.safetyInspection.update({
+          where: { id: base.id },
+          data: { isCompleted: allDone, completedAt: allDone ? new Date() : null },
+          include: { inspectionItems: true },
+        });
+      }, { timeout: 30000 });
 
       res.json(inspection);
     } catch (error) {
@@ -8573,17 +8659,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: 'equipments must be an array' });
       }
 
-      // Delete existing and create new (simple approach)
-      await prisma.teamEquipment.deleteMany({
-        where: { teamId: parseInt(teamId) }
-      });
+      // 검증: 이름 필수, 수량 1 이상 정수, 같은 이름은 수량 합산
+      const merged = new Map<string, number>();
+      for (const eq of equipments) {
+        const name = String(eq?.equipmentName || '').trim();
+        const qty = parseInt(eq?.quantity);
+        if (!name) return res.status(400).json({ message: '장비명이 비어 있는 항목이 있습니다.' });
+        if (!Number.isFinite(qty) || qty < 1) return res.status(400).json({ message: `'${name}' 수량은 1 이상이어야 합니다.` });
+        merged.set(name, (merged.get(name) || 0) + qty);
+      }
 
-      const created = await prisma.teamEquipment.createMany({
-        data: equipments.map((eq: any) => ({
-          teamId: parseInt(teamId),
-          equipmentName: eq.equipmentName,
-          quantity: eq.quantity
-        }))
+      // 삭제·생성을 한 트랜잭션으로 (중간 실패 시 팀 장비 전체가 사라지지 않게)
+      const created = await prisma.$transaction(async (tx) => {
+        await tx.teamEquipment.deleteMany({ where: { teamId: parseInt(teamId) } });
+        return tx.teamEquipment.createMany({
+          data: Array.from(merged.entries()).map(([equipmentName, quantity]) => ({
+            teamId: parseInt(teamId), equipmentName, quantity,
+          })),
+        });
       });
 
       res.json({ message: 'Team equipments updated', count: created.count });
@@ -8700,21 +8793,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: 'Factory not found' });
       }
 
-      // Delete existing and create new
-      await prisma.inspectionScheduleTemplate.deleteMany({
-        where: {
-          factoryId: factory.id,
-          month: parseInt(month)
-        }
-      });
+      if (!Array.isArray(schedules)) {
+        return res.status(400).json({ message: 'schedules must be an array' });
+      }
+      // 같은 이름 중복 제거, 빈 이름 제외
+      const seen = new Set<string>();
+      const cleaned = schedules
+        .map((sc: any, i: number) => ({ equipmentName: String(sc?.equipmentName || '').trim(), displayOrder: Number.isFinite(sc?.displayOrder) ? sc.displayOrder : i }))
+        .filter((sc: any) => sc.equipmentName && !seen.has(sc.equipmentName) && (seen.add(sc.equipmentName), true));
 
-      const created = await prisma.inspectionScheduleTemplate.createMany({
-        data: schedules.map((schedule: any) => ({
-          factoryId: factory.id,
-          month: parseInt(month),
-          equipmentName: schedule.equipmentName,
-          displayOrder: schedule.displayOrder
-        }))
+      // 삭제·생성 한 트랜잭션 (중간 실패 시 그 달 일정 전체 유실 방지)
+      const created = await prisma.$transaction(async (tx) => {
+        await tx.inspectionScheduleTemplate.deleteMany({ where: { factoryId: factory.id, month: parseInt(month) } });
+        return tx.inspectionScheduleTemplate.createMany({
+          data: cleaned.map((schedule: any) => ({
+            factoryId: factory.id,
+            month: parseInt(month),
+            equipmentName: schedule.equipmentName,
+            displayOrder: schedule.displayOrder
+          }))
+        });
       });
 
       res.json({ message: 'Inspection schedule updated', count: created.count });
@@ -8803,77 +8901,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/safety-inspections/required-items/:teamId/:year/:month', requireAuth, async (req, res) => {
     try {
       const { teamId, year, month } = req.params;
-
-      // Get team with factory
-      const team = await prisma.team.findUnique({
-        where: { id: parseInt(teamId) },
-        include: { factory: true }
-      });
-
-      if (!team || !team.factory) {
-        return res.status(404).json({ message: 'Team or factory not found' });
-      }
-
-      // Get team equipments
-      const teamEquipments = await prisma.teamEquipment.findMany({
-        where: { teamId: parseInt(teamId) }
-      });
-
-      // Get month schedule template
-      const scheduleTemplates = await prisma.inspectionScheduleTemplate.findMany({
-        where: {
-          factoryId: team.factory.id,
-          month: parseInt(month)
-        },
-        orderBy: { displayOrder: 'asc' }
-      });
-
-      // Get monthly inspection day
-      const monthlyInspectionDay = await prisma.monthlyInspectionDay.findUnique({
-        where: {
-          factoryId_month: {
-            factoryId: team.factory.id,
-            month: parseInt(month)
-          }
-        }
-      });
-
-      const inspectionDay = monthlyInspectionDay?.inspectionDay || 1;
-
-      // Match schedule items with team equipments
-      const requiredItems = [];
-
-      // 장비명을 토큰(쉼표·슬래시 분리)으로 정규화해서 교집합 매칭.
-      // "탭핑기,스폿용접기 점검" → ["탭핑기","스폿용접기"] / "소화전/소화기" → ["소화전","소화기"]
-      // 기존 includes 양방향 매칭은 "이동크레인" ⊃ "크레인" 같은 오탐을 일으켰음.
-      const equipTokens = (name: string): Set<string> => {
-        const base = name.replace(/ ?점검$/, '').trim();
-        return new Set(
-          base.split(/[,/]/).map(t => t.replace(/\s/g, '').toLowerCase()).filter(Boolean)
-        );
-      };
-      const hasTokenOverlap = (a: Set<string>, b: Set<string>) => {
-        for (const x of a) if (b.has(x)) return true;
-        return false;
-      };
-
-      for (const template of scheduleTemplates) {
-        const masterTokens = equipTokens(template.equipmentName);
-
-        // 묶음 항목("탭핑기,스폿용접기")이 팀 장비 여러 개에 걸리면 수량 합산
-        const matchedEquipments = teamEquipments.filter(eq =>
-          hasTokenOverlap(masterTokens, equipTokens(eq.equipmentName))
-        );
-
-        if (matchedEquipments.length > 0) {
-          requiredItems.push({
-            equipmentName: template.equipmentName,
-            requiredPhotoCount: matchedEquipments.reduce((sum, eq) => sum + (eq.quantity || 0), 0),
-            inspectionDay: inspectionDay,
-            displayOrder: template.displayOrder
-          });
-        }
-      }
+      const result = await computeRequiredInspection(parseInt(teamId), parseInt(month));
+      if (!result) return res.status(404).json({ message: 'Team or factory not found' });
+      const { items: requiredItems, inspectionDay } = result;
 
       res.json({
         teamId: parseInt(teamId),
@@ -8990,9 +9020,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
             };
           } else {
             // Check if this item is completed in the inspection
-            const inspectionItem = inspection?.inspectionItems.find(
-              item => item.equipmentName === equipmentType
-            );
+            // 정확히 같은 이름 우선, 없으면 토큰 교집합 (점검 일정 항목명을 바꿔도 기존 사진 인식)
+            const inspectionItem = inspection?.inspectionItems.find(item => item.equipmentName === equipmentType)
+              ?? inspection?.inspectionItems.find(item => hasTokenOverlap2(masterTokens, equipTokens2(item.equipmentName)));
 
             // Count uploaded photos
             let uploadedPhotoCount = 0;
@@ -9009,7 +9039,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
             equipmentStatus[equipmentType] = {
               quantity: teamEquipment.quantity,
-              completed: inspectionItem?.isCompleted || false,
+              // 화면 격자와 같은 기준 (저장된 플래그 대신 현재 필요 수량 대비 사진 수)
+              completed: uploadedPhotoCount >= teamEquipment.quantity,
               hasEquipment: true,
               uploadedPhotoCount: uploadedPhotoCount,
               requiredPhotoCount: teamEquipment.quantity

@@ -250,6 +250,8 @@ export default function TeamEquipmentManagementPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['teamEquipments', selectedTeam] });
+      queryClient.invalidateQueries({ queryKey: ['required-inspection-items'] });
+      queryClient.invalidateQueries({ queryKey: ['inspection-overview'] });
       queryClient.invalidateQueries({ queryKey: ['inspectionTemplate', selectedTeam] });
       toast({ title: '장비가 추가되었습니다.' });
       setNewEquipmentName('');
@@ -270,6 +272,8 @@ export default function TeamEquipmentManagementPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['teamEquipments', selectedTeam] });
+      queryClient.invalidateQueries({ queryKey: ['required-inspection-items'] });
+      queryClient.invalidateQueries({ queryKey: ['inspection-overview'] });
       toast({ title: '장비 정보가 저장되었습니다.' });
       setEquipmentEditMode(false);
     },
@@ -285,6 +289,8 @@ export default function TeamEquipmentManagementPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['teamEquipments', selectedTeam] });
+      queryClient.invalidateQueries({ queryKey: ['required-inspection-items'] });
+      queryClient.invalidateQueries({ queryKey: ['inspection-overview'] });
       queryClient.invalidateQueries({ queryKey: ['inspectionTemplate', selectedTeam] });
       toast({ title: '장비가 삭제되었습니다.' });
     },

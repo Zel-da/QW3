@@ -164,6 +164,8 @@ export default function InspectionSchedulePage() {
     mutationFn: updateSchedule,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['inspectionSchedules', selectedFactory, selectedMonth] });
+      queryClient.invalidateQueries({ queryKey: ['required-inspection-items'] });
+      queryClient.invalidateQueries({ queryKey: ['inspection-overview'] });
     },
   });
 
@@ -172,6 +174,8 @@ export default function InspectionSchedulePage() {
     mutationFn: updateMonthlyInspectionDay,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['monthlyInspectionDay', selectedFactory, selectedMonth] });
+      queryClient.invalidateQueries({ queryKey: ['required-inspection-items'] });
+      queryClient.invalidateQueries({ queryKey: ['inspection-overview'] });
     },
   });
 

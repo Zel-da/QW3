@@ -519,7 +519,8 @@ export default function SafetyInspectionPage() {
         teamId: selectedTeam,
         year: selectedYear,
         month: selectedMonth,
-        inspectionDate: new Date(`${selectedYear}-${String(selectedMonth).padStart(2, '0')}-04`),
+        // 관리자가 설정한 월별 점검일 사용 (없으면 4일)
+        inspectionDate: new Date(selectedYear, selectedMonth - 1, (requiredItems[0] as any)?.inspectionDay || 4, 12),
         isCompleted: allCompleted,
         items,
       };
