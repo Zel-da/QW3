@@ -23,13 +23,17 @@ export async function getTbmMonthlyStats(teamId?: number, site?: string) {
   if (site) where.site = site;
 
   const reports = await prisma.dailyReport.count({ where });
-  const teams = await prisma.team.count(site ? { where: { site } } : undefined);
+  // 대시보드·일별 현황과 같은 기준: 활성 팀, 안전환경보건팀 제외
+  const teams = await prisma.team.count({
+    where: { isActive: true, NOT: { name: { contains: '안전환경보건팀' } }, ...(site ? { site } : {}) },
+  });
 
   // 영업일 계산 (주말, 공휴일 제외)
   const holidays = await prisma.holiday.findMany({
     where: {
       date: { gte: startOfMonth, lte: endOfMonth },
-      OR: [{ site: null }, { site }]
+      // site 미지정이면 전사 공휴일만 (site: undefined가 모든 현장 공휴일과 매칭되던 문제)
+      OR: site ? [{ site: null }, { site }] : [{ site: null }]
     }
   });
   const holidayDays = new Set(holidays.map(h => new Date(h.date).getUTCDate()));

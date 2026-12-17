@@ -322,7 +322,14 @@ export async function loadEmailSchedulesFromDB() {
               cronExpression = `0 9 ${config.monthlyDay} * *`;
             }
             break;
-          // IMMEDIATE, AFTER_N_DAYS는 이벤트 기반이므로 cron 스케줄 불필요
+          case 'AFTER_N_DAYS':
+            // "N일 경과" 조건형 알림은 매일 조건을 확인해야 발송됨 (이전엔 등록 안 돼 한 번도 발송되지 않았음)
+            //  - TBM: 평일 09:00 매일 확인 (N영업일 미작성 팀)
+            //  - 교육: 매주 월요일 09:00 (미이수자에게 주 1회 묶음 발송 — 매일 발송은 과다)
+            if (config.emailType === 'TBM_REMINDER') cronExpression = '0 9 * * 1-5';
+            else if (config.emailType === 'EDUCATION_REMINDER') cronExpression = '0 9 * * 1';
+            break;
+          // IMMEDIATE는 이벤트 기반이므로 cron 스케줄 불필요
         }
 
         if (cronExpression) {
@@ -362,7 +369,7 @@ async function executeSimpleEmailConfig(config: any) {
       await sendEducationReminders();
       break;
     case 'TBM_REMINDER':
-      await sendTBMReminders();
+      await sendTBMReminders(config.daysAfter || 3);
       break;
     case 'INSPECTION_REMINDER':
       await sendSafetyInspectionReminders();
@@ -411,47 +418,51 @@ async function sendEducationReminders() {
   sevenDaysLater.setDate(today.getDate() + 7);
 
   const activeCourses = await prisma.course.findMany({
-    where: { isActive: true }
+    where: { isActive: true },
+    select: { id: true, title: true },
+  });
+  if (activeCourses.length === 0) return;
+
+  // 교육 대상(isEducationTarget)·활성·승인 완료·활성 팀(또는 무소속) 사용자만
+  const users = await prisma.user.findMany({
+    where: {
+      email: { not: null },
+      status: 'ACTIVE',
+      role: { not: 'PENDING' },
+      isEducationTarget: true,
+      OR: [{ teamId: null }, { team: { isActive: true } }],
+    } as any,
+    select: {
+      id: true, name: true, username: true, email: true,
+      userProgress: { where: { completed: true }, select: { courseId: true } },
+    },
   });
 
-  for (const course of activeCourses) {
-    const incompleteUsers = await prisma.user.findMany({
-      where: {
-        email: { not: null },
-        status: { not: 'SUSPENDED' },
-        userProgress: {
-          none: {
-            courseId: course.id,
-            completed: true
-          }
-        }
-      } as any
+  // 사용자당 1통 — 미이수 과정 목록을 묶어서 (과정 수만큼 메일이 가던 문제)
+  let sent = 0;
+  for (const user of users) {
+    if (!user.email) continue;
+    const done = new Set(user.userProgress.map(p => p.courseId));
+    const pending = activeCourses.filter(c => !done.has(c.id));
+    if (pending.length === 0) continue;
+    const courseName = pending.length === 1
+      ? pending[0].title
+      : `${pending[0].title} 외 ${pending.length - 1}개 과정`;
+    const r: any = await sendEmailByType('EDUCATION_REMINDER', user.email, user.id, {
+      userName: user.name || user.username,
+      courseName,
+      dueDate: sevenDaysLater.toLocaleDateString('ko-KR'),
     });
-
-    for (const user of incompleteUsers) {
-      if (!user.email) continue;
-
-      await sendEmailByType(
-        'EDUCATION_REMINDER',
-        user.email,
-        user.id,
-        {
-          userName: user.username,
-          courseName: course.title,
-          dueDate: sevenDaysLater.toLocaleDateString('ko-KR')
-        }
-      );
-    }
-
-    console.log(`✅ ${course.title} - ${incompleteUsers.length}명에게 알림 전송`);
+    if (r?.success !== false) sent++;
   }
+  console.log(`✅ 교육 미이수 알림: ${sent}명 발송 (대상 ${users.length}명)`);
 }
 
 /**
  * TBM 작성 독려 알림 전송
  * - 마지막 TBM 작성일로부터 영업일(주말·공휴일 제외) 3일이 지난 팀에게 알림
  */
-async function sendTBMReminders() {
+async function sendTBMReminders(bizDaysThreshold: number = 3) {
   const today = new Date();
 
   // 오늘이 영업일이 아니면 스킵
@@ -464,7 +475,7 @@ async function sendTBMReminders() {
   // 영업일 3일 전 날짜 계산 (오늘 제외, 과거로 3영업일)
   const d = new Date(today);
   let bizCount = 0;
-  while (bizCount < 3) {
+  while (bizCount < bizDaysThreshold) {
     d.setDate(d.getDate() - 1);
     const dow = d.getDay();
     if (dow !== 0 && dow !== 6 && !(await isHoliday(new Date(d)))) {
@@ -477,13 +488,17 @@ async function sendTBMReminders() {
   console.log(`📧 TBM 알림: 마지막 작성이 ${cutoffDate.toLocaleDateString('ko-KR')} 이전인 팀 대상`);
 
   // 각 팀의 가장 최근 TBM과 팀장 정보를 조회
+  // 활성 팀만, 안전환경보건팀(TBM 대상 아님) 제외, 활성 팀장만
   const teams = await prisma.team.findMany({
+    where: { isActive: true, NOT: { name: { contains: '안전환경보건팀' } } },
     include: {
+      leader: { select: { id: true, name: true, username: true, email: true, status: true } },
       members: {
         where: {
           role: 'TEAM_LEADER',
-          email: { not: null }
-        }
+          email: { not: null },
+          status: 'ACTIVE',
+        } as any
       },
       dailyReports: {
         orderBy: { createdAt: 'desc' },
@@ -497,14 +512,19 @@ async function sendTBMReminders() {
   for (const team of teams) {
     const lastReport = team.dailyReports[0];
 
-    // 마지막 작성일이 cutoff 이후면 아직 3영업일 안 지남 → 스킵
-    if (lastReport && lastReport.createdAt > cutoffDate) continue;
+    // TBM을 한 번도 작성하지 않은 팀(미사용 팀)은 제외 — 매일 알림 폭주 방지
+    if (!lastReport) continue;
+    // 마지막 작성일이 cutoff 이후면 아직 N영업일 안 지남 → 스킵
+    if (lastReport.createdAt > cutoffDate) continue;
 
-    const daysOverdue = lastReport
-      ? Math.floor((today.getTime() - lastReport.createdAt.getTime()) / (1000 * 60 * 60 * 24))
-      : 0;
+    const daysOverdue = Math.floor((today.getTime() - lastReport.createdAt.getTime()) / (1000 * 60 * 60 * 24));
 
-    for (const user of team.members) {
+    // 수신자: 팀 leaderId 팀장 + 소속 팀장 역할 사용자 (중복 제거)
+    const recipients = new Map<string, any>();
+    if (team.leader?.email && team.leader.status === 'ACTIVE') recipients.set(team.leader.id, team.leader);
+    for (const m of team.members) if (m.email) recipients.set(m.id, m);
+
+    for (const user of Array.from(recipients.values())) {
       if (!user.email) continue;
 
       await sendEmailByType(
@@ -512,16 +532,16 @@ async function sendTBMReminders() {
         user.email,
         user.id,
         {
-          managerName: user.username,
+          managerName: user.name || user.username,
           teamName: team.name,
           date: today.toLocaleDateString('ko-KR'),
-          daysOverdue: daysOverdue || '기록 없음'
+          daysOverdue: String(daysOverdue)
         }
       );
     }
 
-    if (team.members.length > 0) {
-      console.log(`  📧 ${team.name} - 마지막 작성: ${lastReport ? lastReport.createdAt.toLocaleDateString('ko-KR') : '없음'}`);
+    if (recipients.size > 0) {
+      console.log(`  📧 ${team.name} - 마지막 작성: ${lastReport.createdAt.toLocaleDateString('ko-KR')}`);
       sentCount++;
     }
   }
@@ -534,34 +554,33 @@ async function sendTBMReminders() {
  */
 async function sendSafetyInspectionReminders() {
   const now = new Date();
-  const month = `${now.getFullYear()}년 ${now.getMonth() + 1}월`;
+  const year = now.getFullYear();
+  const monthNum = now.getMonth() + 1;
+  const month = `${year}년 ${monthNum}월`;
 
-  const managers = await prisma.user.findMany({
-    where: {
-      OR: [
-        { role: 'TEAM_LEADER' },
-        { role: 'ADMIN' }
-      ],
-      email: { not: null },
-      status: { not: 'SUSPENDED' },
-    } as any
+  // 이번 달 점검 미완료 + 점검 대상 장비 보유 활성 팀의 팀장에게만 (이전엔 모든 팀장·관리자에게 일괄 발송)
+  const teams = await prisma.team.findMany({
+    where: { isActive: true, teamEquipments: { some: {} } },
+    select: {
+      id: true, name: true,
+      leader: { select: { id: true, name: true, username: true, email: true, status: true } },
+      safetyInspections: { where: { year, month: monthNum }, select: { isCompleted: true } },
+    },
   });
 
-  for (const manager of managers) {
-    if (!manager.email) continue;
-
-    await sendEmailByType(
-      'INSPECTION_REMINDER',
-      manager.email,
-      manager.id,
-      {
-        managerName: manager.username,
-        month
-      }
-    );
+  let sent = 0;
+  for (const team of teams) {
+    if (team.safetyInspections.some(si => si.isCompleted)) continue;
+    const leader = team.leader;
+    if (!leader?.email || leader.status !== 'ACTIVE') continue;
+    const r: any = await sendEmailByType('INSPECTION_REMINDER', leader.email, leader.id, {
+      managerName: leader.name || leader.username,
+      month,
+    });
+    if (r?.success !== false) sent++;
   }
 
-  console.log(`✅ ${managers.length}명에게 안전점검 알림 전송`);
+  console.log(`✅ 안전점검 미완료 알림: ${sent}명 발송 (장비 보유 팀 ${teams.length}개)`);
 }
 
 /**

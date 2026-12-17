@@ -119,13 +119,20 @@ export async function verifyEmailConnection(): Promise<{ success: boolean; error
 /**
  * 템플릿 변수 렌더링 - {{variable}} 형식을 실제 값으로 치환
  */
-export function renderTemplate(template: string, variables: Record<string, any>): string {
+const escapeHtml = (v: string) =>
+  v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+export function renderTemplate(template: string, variables: Record<string, any>, html: boolean = false): string {
   let rendered = template;
 
   // Replace all {{variableName}} with actual values
+  // - 본문(html=true)은 HTML 이스케이프: 사용자가 입력한 위험요소·반려사유 등에 태그·링크가 섞여 메일에 그대로 렌더되던 문제
+  // - 치환은 함수로 ($& 같은 특수 패턴이 값에 있어도 깨지지 않게), 0은 빈 문자열이 아니라 "0"
   for (const [key, value] of Object.entries(variables)) {
     const regex = new RegExp(`{{${key}}}`, 'g');
-    rendered = rendered.replace(regex, String(value || ''));
+    const str = String(value ?? '');
+    const out = html ? escapeHtml(str) : str;
+    rendered = rendered.replace(regex, () => out);
   }
 
   return rendered;
@@ -220,7 +227,7 @@ export async function sendEmailByType(
 
     // 템플릿 렌더링
     const subject = renderTemplate(config.subject, variables);
-    const html = renderTemplate(config.content, variables);
+    const html = renderTemplate(config.content, variables, true);
 
     // 이메일 발송 (사이트별 발신자 이름 적용)
     const result = await sendEmail({

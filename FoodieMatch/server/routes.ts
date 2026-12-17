@@ -1530,8 +1530,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         where: { createdAt: { gte: startOfMonth } }
       });
 
-      // Teams stats
-      const totalTeams = await prisma.team.count();
+      // Teams stats — TBM 작성률 분모: 활성 팀, 안전환경보건팀 제외 (일별 현황과 같은 기준)
+      const totalTeams = await prisma.team.count({
+        where: { isActive: true, NOT: { name: { contains: '안전환경보건팀' } } },
+      });
 
       // Education stats
       const totalCourses = await prisma.course.count();
@@ -2830,7 +2832,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const approvalUrl = `${baseUrl}/approval/${approvalRequest.id}`;
 
           const { sendEmailByType } = await import('./simpleEmailService');
-          await sendEmailByType('APPROVAL_REQUEST', approvalRequest.approver.email, approvalRequest.approverId, {
+          void sendEmailByType('APPROVAL_REQUEST', approvalRequest.approver.email, approvalRequest.approverId, {
             APPROVER_NAME: approvalRequest.approver.name || approvalRequest.approver.username,
             REQUESTER_NAME: approvalRequest.requester.name || approvalRequest.requester.username,
             TEAM_NAME: approvalRequest.monthlyReport.team.name,
@@ -3023,7 +3025,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (updated.requester?.email) {
         try {
           const { sendEmailByType } = await import('./simpleEmailService');
-          await sendEmailByType('APPROVAL_APPROVED', updated.requester.email, updated.requesterId, {
+          void sendEmailByType('APPROVAL_APPROVED', updated.requester.email, updated.requesterId, {
             REQUESTER_NAME: updated.requester.name || updated.requester.username,
             APPROVER_NAME: updated.approver.name || updated.approver.username,
             TEAM_NAME: updated.monthlyReport.team.name,
@@ -3100,7 +3102,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (updated.requester?.email) {
         try {
           const { sendEmailByType } = await import('./simpleEmailService');
-          await sendEmailByType('APPROVAL_REJECTED', updated.requester.email, updated.requesterId, {
+          void sendEmailByType('APPROVAL_REJECTED', updated.requester.email, updated.requesterId, {
             REQUESTER_NAME: updated.requester.name || updated.requester.username,
             APPROVER_NAME: updated.approver.name || updated.approver.username,
             TEAM_NAME: updated.monthlyReport.team.name,
@@ -3184,7 +3186,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (updated.approver?.email) {
         try {
           const { sendEmailByType } = await import('./simpleEmailService');
-          await sendEmailByType('APPROVAL_WITHDRAWN', updated.approver.email, updated.approverId, {
+          void sendEmailByType('APPROVAL_WITHDRAWN', updated.approver.email, updated.approverId, {
             REQUESTER_NAME: updated.requester.name || updated.requester.username,
             APPROVER_NAME: updated.approver.name || updated.approver.username,
             TEAM_NAME: updated.monthlyReport.team.name,
@@ -3420,7 +3422,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const approvalUrl = `${baseUrl}/education-approval/${approval.id}`;
 
           const { sendEmailByType } = await import('./simpleEmailService');
-          await sendEmailByType('EDU_APPROVAL_REQUEST', approval.approver.email, approval.approverId, {
+          void sendEmailByType('EDU_APPROVAL_REQUEST', approval.approver.email, approval.approverId, {
             APPROVER_NAME: approval.approver.name || approval.approver.username,
             REQUESTER_NAME: approval.requester.name || approval.requester.username,
             SITE: approval.site,
@@ -3514,7 +3516,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (updated.requester?.email) {
         try {
           const { sendEmailByType } = await import('./simpleEmailService');
-          await sendEmailByType('EDU_APPROVAL_APPROVED', updated.requester.email, updated.requesterId, {
+          void sendEmailByType('EDU_APPROVAL_APPROVED', updated.requester.email, updated.requesterId, {
             REQUESTER_NAME: updated.requester.name || updated.requester.username,
             APPROVER_NAME: updated.approver.name || updated.approver.username,
             SITE: updated.site,
@@ -3576,7 +3578,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (updated.requester?.email) {
         try {
           const { sendEmailByType } = await import('./simpleEmailService');
-          await sendEmailByType('EDU_APPROVAL_REJECTED', updated.requester.email, updated.requesterId, {
+          void sendEmailByType('EDU_APPROVAL_REJECTED', updated.requester.email, updated.requesterId, {
             REQUESTER_NAME: updated.requester.name || updated.requester.username,
             APPROVER_NAME: updated.approver.name || updated.approver.username,
             SITE: updated.site,
@@ -9896,7 +9898,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Gemini AI 챗봇 Rate Limiter (분당 10회 제한)
   const chatbotLimiter = rateLimit({
     windowMs: 60 * 1000, // 1분
-    max: 10, // 분당 최대 10회
+    max: 10, // 사용자별 분당 최대 10회 (공장 NAT 공유 IP 오차단 방지)
+    keyGenerator: (req: any) => req.session?.user?.id ? `chat:${req.session.user.id}` : ipKeyGenerator(req.ip || ''),
     message: { message: "요청이 너무 많습니다. 잠시 후 다시 시도해주세요." },
     standardHeaders: true,
     legacyHeaders: false,
@@ -10000,10 +10003,15 @@ ${FAQ_REFERENCE}
 
   app.post("/api/chatbot/ask", requireAuth, chatbotLimiter, async (req, res) => {
     try {
-      const { question, sessionId } = req.body;
+      const { question, sessionId: rawSessionId } = req.body;
+      // 대화 기록 키를 사용자별로 분리 (다른 사람 sessionId로 기록 열람·삭제 방지)
+      const sessionId = `${req.session.user!.id}:${rawSessionId || 'default'}`;
 
       if (!question || typeof question !== 'string') {
         return res.status(400).json({ message: "질문이 필요합니다." });
+      }
+      if (question.length > 1000) {
+        return res.status(400).json({ message: "질문은 1000자 이내로 입력해주세요." });
       }
 
       const apiKey = process.env.GEMINI_API_KEY;
@@ -10176,10 +10184,15 @@ ${JSON.stringify(toolResults, null, 2)}
   // 스트리밍 응답 API (SSE)
   app.post("/api/chatbot/ask-stream", requireAuth, chatbotLimiter, async (req, res) => {
     try {
-      const { question, sessionId } = req.body;
+      const { question, sessionId: rawSessionId } = req.body;
+      // 대화 기록 키를 사용자별로 분리 (다른 사람 sessionId로 기록 열람·삭제 방지)
+      const sessionId = `${req.session.user!.id}:${rawSessionId || 'default'}`;
 
       if (!question || typeof question !== 'string') {
         return res.status(400).json({ message: "질문이 필요합니다." });
+      }
+      if (question.length > 1000) {
+        return res.status(400).json({ message: "질문은 1000자 이내로 입력해주세요." });
       }
 
       const apiKey = process.env.GEMINI_API_KEY;
@@ -10345,7 +10358,7 @@ ${JSON.stringify(toolResults, null, 2)}
     try {
       const { sessionId } = req.body;
       const userId = req.session.user?.id || 'anonymous';
-      const effectiveSessionId = sessionId || `user-${userId}`;
+      const effectiveSessionId = `${userId}:${sessionId || 'default'}`;  // ask와 같은 사용자별 키
 
       chatHistories.delete(effectiveSessionId);
       res.json({ success: true, message: "대화 기록이 초기화되었습니다." });
@@ -11800,8 +11813,9 @@ ${JSON.stringify(toolResults, null, 2)}
           CREATOR: risk.createdBy.name || risk.createdBy.username,
           DATE: new Date(risk.discoveredAt).toLocaleDateString('ko-KR'),
         };
-        const recipients = new Set<string>();
-        if (risk.assignedTeam?.leader?.email) recipients.add(risk.assignedTeam.leader.email);
+        // 이메일 → 수신자 id (메일 로그·중복 발송 체크가 실제 수신자 기준으로 되도록)
+        const recipients = new Map<string, string>();
+        if (risk.assignedTeam?.leader?.email) recipients.set(risk.assignedTeam.leader.email, risk.assignedTeam.leader.id);
 
         // A9: 사이트별 담당자 cc — AppSetting의 site_manager_{site} 이름으로 User 찾아서 추가
         const managerSetting = await prisma.appSetting.findUnique({
@@ -11812,7 +11826,7 @@ ${JSON.stringify(toolResults, null, 2)}
             where: { name: managerSetting.value, email: { not: null }, status: 'ACTIVE' },
             select: { id: true, email: true },
           });
-          if (manager?.email) recipients.add(manager.email);
+          if (manager?.email) recipients.set(manager.email, manager.id);
         }
         // 추가로 SAFETY_TEAM 역할 중 같은 site 사용자들도 포함 (안전팀 전원 공유)
         const safetyTeamUsers = await prisma.user.findMany({
@@ -11820,11 +11834,12 @@ ${JSON.stringify(toolResults, null, 2)}
           select: { id: true, email: true },
         });
         for (const u of safetyTeamUsers) {
-          if (u.email) recipients.add(u.email);
+          if (u.email) recipients.set(u.email, u.id);
         }
 
-        for (const email of recipients) {
-          await sendEmailByType('POTENTIAL_RISK_NEW' as any, email, risk.createdById, vars).catch(() => {});
+        // 응답을 기다리게 하지 않음 (SMTP 지연 시 등록 요청이 수십 초 걸리던 문제)
+        for (const [email, rid] of Array.from(recipients.entries())) {
+          void sendEmailByType('POTENTIAL_RISK_NEW' as any, email, rid, vars).catch(() => {});
         }
       } catch (err) {
         console.warn('POTENTIAL_RISK_NEW 알림 실패:', err);
@@ -13043,20 +13058,30 @@ ${JSON.stringify(toolResults, null, 2)}
       });
       let sent = 0, skipped = 0;
       const { sendEmailByType } = await import('./simpleEmailService');
+      // 팀(팀장)별로 묶어 1통씩 — 건마다 메일이 가서 팀장이 수십 통 받던 문제
+      const groups = new Map<string, typeof pendings>();
       for (const r of pendings) {
         if (!r.assignedTeam?.leader?.email) { skipped++; continue; }
-        try {
-          await sendEmailByType('POTENTIAL_RISK_REMINDER' as any, r.assignedTeam.leader.email, r.assignedTeam.leader.id, {
-            TEAM_NAME: r.assignedTeam.name,
-            LOCATION: r.location,
-            RISK: r.riskDescription,
-            DATE: new Date(r.discoveredAt).toLocaleDateString('ko-KR'),
-            STATUS: r.status === 'PENDING' ? '미회신' : '진행중',
-          });
-          sent++;
-        } catch { skipped++; }
+        const key = `${r.assignedTeam.leader.id}|${r.assignedTeamId}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key)!.push(r);
       }
-      res.json({ message: `${sent}건 발송, ${skipped}건 스킵`, sent, skipped, total: pendings.length });
+      for (const list of Array.from(groups.values())) {
+        const first = list[0];
+        const leader = first.assignedTeam!.leader!;
+        const nPending = list.filter(r => r.status === 'PENDING').length;
+        const nProgress = list.length - nPending;
+        const oldest = list.reduce((a, b) => (new Date(a.discoveredAt) < new Date(b.discoveredAt) ? a : b));
+        const result: any = await sendEmailByType('POTENTIAL_RISK_REMINDER' as any, leader.email!, leader.id, {
+          TEAM_NAME: first.assignedTeam!.name,
+          LOCATION: list.length === 1 ? first.location : `${first.location} 외 ${list.length - 1}건`,
+          RISK: list.map((r, i) => `${i + 1}. [${r.location}] ${r.riskDescription}`).join(' / '),
+          DATE: new Date(oldest.discoveredAt).toLocaleDateString('ko-KR') + (list.length > 1 ? ' (가장 오래된 건)' : ''),
+          STATUS: [nPending ? `미회신 ${nPending}건` : '', nProgress ? `진행중 ${nProgress}건` : ''].filter(Boolean).join('·'),
+        }).catch(() => ({ success: false }));
+        if (result?.success === false) skipped += list.length; else sent += list.length;
+      }
+      res.json({ message: `${groups.size}명에게 ${sent}건 발송, ${skipped}건 스킵`, sent, skipped, total: pendings.length });
     } catch (error) {
       console.error('Failed to remind:', error);
       res.status(500).json({ message: '리마인더 발송 실패' });
