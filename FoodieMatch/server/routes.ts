@@ -9951,7 +9951,7 @@ ${JSON.stringify(toolResults, null, 2)}
         prisma.user.count(),
         prisma.team.count(),
         prisma.factory.count(),
-        prisma.equipment.count(),
+        prisma.teamEquipment.count(),         // prisma.equipment은 존재하지 않는 모델
         prisma.course.count(),
         prisma.dailyReport.count(),
         prisma.reportDetail.count(),
@@ -9983,7 +9983,7 @@ ${JSON.stringify(toolResults, null, 2)}
         prisma.safetyInspection.count({ where: { year: { lt: oneYearAgo.getFullYear() } } }),
         prisma.inspectionItem.count({ where: { inspection: { year: { lt: oneYearAgo.getFullYear() } } } }),
         prisma.emailLog.count({ where: { sentAt: { lt: sixMonthsAgo } } }),
-        prisma.userSession.count({ where: { expires: { lt: new Date() } } })
+        prisma.userSession.count({ where: { expire: { lt: new Date() } } }),  // 필드명은 expire (DB timestamp)
       ]);
 
       res.json({
@@ -10026,14 +10026,16 @@ ${JSON.stringify(toolResults, null, 2)}
 
       console.log("Starting full database backup...");
 
-      // 모든 테이블 데이터 조회
+      // 모든 테이블 데이터 조회 — 존재하지 않는 모델 (equipment · tbmTemplate · safetyInspectionItem
+      // · noticeComment)을 호출하던 이전 코드를 올바른 Prisma 모델명으로 교체.
+      // 대용량 환경에서는 /api/admin/backup/full(스트리밍)을 권장.
       const [
         users,
         teams,
         factories,
         equipment,
         courses,
-        tbmTemplates,
+        checklistTemplates,
         tbmReports,
         tbmChecklistItems,
         tbmSignatures,
@@ -10045,19 +10047,19 @@ ${JSON.stringify(toolResults, null, 2)}
         userProgress,
         simpleEmailConfigs
       ] = await Promise.all([
-        prisma.user.findMany({ select: { id: true, username: true, name: true, email: true, role: true, teamId: true, factoryId: true, site: true, createdAt: true } }),
+        prisma.user.findMany({ select: SAFE_USER_SELECT }),
         prisma.team.findMany(),
         prisma.factory.findMany(),
-        prisma.equipment.findMany(),
+        prisma.teamEquipment.findMany(),
         prisma.course.findMany(),
-        prisma.tbmTemplate.findMany({ include: { categories: { include: { items: true } } } }),
+        prisma.checklistTemplate.findMany({ include: { items: true } }),
         prisma.dailyReport.findMany(),
         prisma.reportDetail.findMany(),
         prisma.reportSignature.findMany(),
         prisma.safetyInspection.findMany(),
-        prisma.safetyInspectionItem.findMany(),
+        prisma.inspectionItem.findMany(),
         prisma.notice.findMany(),
-        prisma.noticeComment.findMany(),
+        prisma.comment.findMany(),
         prisma.emailLog.findMany(),
         prisma.userProgress.findMany(),
         prisma.simpleEmailConfig.findMany()
@@ -10065,14 +10067,14 @@ ${JSON.stringify(toolResults, null, 2)}
 
       const backupData = {
         backupDate: new Date().toISOString(),
-        version: "1.0",
+        version: "1.1",
         data: {
           users,
           teams,
           factories,
           equipment,
           courses,
-          tbmTemplates,
+          checklistTemplates,
           tbmReports,
           tbmChecklistItems,
           tbmSignatures,
@@ -10090,7 +10092,7 @@ ${JSON.stringify(toolResults, null, 2)}
           factories: factories.length,
           equipment: equipment.length,
           courses: courses.length,
-          tbmTemplates: tbmTemplates.length,
+          checklistTemplates: checklistTemplates.length,
           tbmReports: tbmReports.length,
           tbmChecklistItems: tbmChecklistItems.length,
           tbmSignatures: tbmSignatures.length,
@@ -10132,16 +10134,16 @@ ${JSON.stringify(toolResults, null, 2)}
       console.log(`  - 1년 기준일: ${oneYearAgo.toISOString()}`);
       console.log(`  - 6개월 기준일: ${sixMonthsAgo.toISOString()}`);
 
-      // 1년 이상 된 TBM 보고서 ID 조회
+      // 1년 이상 된 TBM 보고서 ID 조회 (필드명은 reportDate)
       const oldTbmReports = await prisma.dailyReport.findMany({
-        where: { date: { lt: oneYearAgo } },
+        where: { reportDate: { lt: oneYearAgo } },
         select: { id: true }
       });
       const oldTbmReportIds = oldTbmReports.map(r => r.id);
 
-      // 1년 이상 된 안전점검 ID 조회
+      // 1년 이상 된 안전점검 ID 조회 (SafetyInspection은 year + month 필드)
       const oldInspections = await prisma.safetyInspection.findMany({
-        where: { date: { lt: oneYearAgo } },
+        where: { year: { lt: oneYearAgo.getFullYear() } },
         select: { id: true }
       });
       const oldInspectionIds = oldInspections.map(i => i.id);
@@ -10169,9 +10171,9 @@ ${JSON.stringify(toolResults, null, 2)}
         results.tbmSignatures = deleted2.count;
       }
 
-      // 안전점검 항목 삭제 (1년 이상)
+      // 안전점검 항목 삭제 (1년 이상) — 올바른 모델명: inspectionItem
       if (oldInspectionIds.length > 0) {
-        const deleted3 = await prisma.safetyInspectionItem.deleteMany({
+        const deleted3 = await prisma.inspectionItem.deleteMany({
           where: { inspectionId: { in: oldInspectionIds } }
         });
         results.inspectionItems = deleted3.count;
@@ -10183,9 +10185,9 @@ ${JSON.stringify(toolResults, null, 2)}
       });
       results.emailLogs = deleted4.count;
 
-      // 만료된 세션 삭제
-      const deleted5 = await prisma.session.deleteMany({
-        where: { expires: { lt: new Date() } }
+      // 만료된 세션 삭제 — 올바른 모델: userSession, 필드: expire
+      const deleted5 = await prisma.userSession.deleteMany({
+        where: { expire: { lt: new Date() } }
       });
       results.sessions = deleted5.count;
 
