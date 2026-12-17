@@ -355,8 +355,13 @@ export default function NoticeEditor() {
 
       // 캐시를 무효화하고 refetch 완료까지 기다린 뒤 이동 — race 방지
       await queryClient.invalidateQueries({ queryKey: ['/api/notices'] });
+      // 대시보드 최근공지·팝업도 갱신
+      queryClient.invalidateQueries({ queryKey: ['recent-notices'] });
+      queryClient.invalidateQueries({ queryKey: ['latest-notice'] });
+      queryClient.invalidateQueries({ queryKey: ['latestNotice'] });
       if (isEditing) {
         await queryClient.invalidateQueries({ queryKey: [`/api/notices/${noticeId}`] });
+        await queryClient.invalidateQueries({ queryKey: ['notice', noticeId] });  // 상세 페이지 캐시 키
       }
 
       // 저장 성공 시 임시저장 데이터 삭제

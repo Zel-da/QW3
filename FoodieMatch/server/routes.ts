@@ -9,6 +9,9 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import { prisma } from "./db";
 import { Prisma } from "@prisma/client";
+
+// 세션 재검증 캐시 무효화 (registerRoutes 안에서 설정)
+let invalidateUserState: (userId: string) => void = () => {};
 import bcrypt from "bcrypt";
 import ExcelJS from "exceljs";
 import { tbmReportSchema } from "@shared/schema";
@@ -119,12 +122,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // 업로드 정적 서빙 — 세션 인증 필수 (서명 이미지·TBM 사진 등 민감 자료 포함)
   // 이전엔 URL만 알면 누구나 다운로드 가능했음
+  // 브라우저가 문서·스크립트로 실행할 수 있는 확장자 — 업로드 거부, 기존 파일은 다운로드로만 제공
+  const DANGEROUS_UPLOAD_EXT = new Set(['.html', '.htm', '.xhtml', '.shtml', '.svg', '.svgz', '.xml', '.xsl', '.js', '.mjs', '.cjs', '.php', '.jsp', '.asp', '.aspx', '.exe', '.bat', '.cmd', '.ps1', '.sh']);
+  const INLINE_UPLOAD_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.pdf', '.mp4', '.webm', '.mov', '.ogg', '.mp3', '.wav', '.m4a', '.aac']);
   app.use('/uploads', (req, res, next) => {
     if (!req.session?.user) {
       return res.status(401).json({ message: '인증이 필요합니다.' });
     }
+    // 내용 추측 금지 + 미디어·PDF 외엔 항상 다운로드 (업로드 파일이 앱 도메인에서 HTML로 실행되는 것 방지)
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const ext = path.extname(req.path).toLowerCase();
+    if (!INLINE_UPLOAD_EXT.has(ext)) {
+      res.setHeader('Content-Disposition', 'attachment');
+      if (DANGEROUS_UPLOAD_EXT.has(ext)) res.setHeader('Content-Type', 'application/octet-stream');
+    }
     next();
-  }, express.static(path.join(__dirname, 'uploads')));
+  }, express.static(path.join(__dirname, 'uploads'), {
+    setHeaders: (res, filePath) => {
+      if (DANGEROUS_UPLOAD_EXT.has(path.extname(filePath).toLowerCase())) {
+        res.setHeader('Content-Type', 'application/octet-stream');
+      }
+    },
+  }));
+
+  // 첨부·이미지 URL 검증 — 업로드 경로(/uploads/…) 또는 http(s) 링크만 허용 (javascript: 등 스크립트 URL 차단)
+  const isSafeFileUrl = (u: unknown): u is string =>
+    typeof u === 'string' && ((u.startsWith('/') && !u.startsWith('//')) || /^https?:\/\//i.test(u));
+  const safeUrlOrNull = (u: unknown) => (isSafeFileUrl(u) ? u : null);
+  const safeAttachments = (arr: unknown): any[] | undefined =>
+    Array.isArray(arr) ? arr.filter((a: any) => a && isSafeFileUrl(a.url)) : undefined;
 
   const uploadDir = path.join(__dirname, 'uploads');
   if (!fs.existsSync(uploadDir)) {
@@ -184,6 +210,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       ];
 
       const allowed = [...allowedImageTypes, ...allowedDocTypes, ...allowedVideoTypes, ...allowedAudioTypes];
+
+      // MIME은 브라우저가 보낸 값이라 위조 가능 — 실행 가능한 확장자는 MIME과 무관하게 거부
+      const upExt = path.extname(file.originalname || '').toLowerCase();
+      if (DANGEROUS_UPLOAD_EXT.has(upExt)) {
+        return cb(new Error(`허용되지 않는 파일 확장자입니다. (${upExt})`));
+      }
 
       if (allowed.includes(file.mimetype)) {
         // octet-stream의 경우 확장자로 추가 검증
@@ -273,6 +305,49 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // 전역 적용 — DoS·크롤링 저감. 개별 인증·업로드 라우트는 더 엄격한 자체 limiter 사용.
   app.use('/api', apiLimiter);
 
+  // ===== 세션 재검증 =====
+  // 세션은 메모리 저장소라 관리자가 비활성화·역할 변경해도 기존 세션이 그대로 유지되던 문제.
+  // 요청마다 DB의 상태·역할·팀을 확인(30초 캐시)해 세션에 반영, 비활성·삭제 사용자는 즉시 로그아웃.
+  const userStateCache = new Map<string, { at: number; user: { status: string; role: string; teamId: number | null; name: string | null; site: string | null } | null }>();
+  const USER_STATE_TTL = 30_000;
+  invalidateUserState = (userId: string) => { userStateCache.delete(userId); };
+  const PENDING_GET_ALLOW = ['/auth/', '/notices', '/dashboard', '/holidays', '/departments', '/teams'];
+  app.use('/api', async (req, res, next) => {
+    const su = req.session?.user;
+    if (!su) return next();
+    try {
+      let entry = userStateCache.get(su.id);
+      if (!entry || Date.now() - entry.at > USER_STATE_TTL) {
+        const u = await prisma.user.findUnique({
+          where: { id: su.id },
+          select: { status: true, role: true, teamId: true, name: true, site: true },
+        });
+        entry = { at: Date.now(), user: u as any };
+        userStateCache.set(su.id, entry);
+      }
+      const cur = entry.user;
+      if (!cur || cur.status === 'SUSPENDED') {
+        // 가장(impersonation) 중 대상이 비활성화된 경우도 세션 종료
+        return req.session.destroy(() => res.status(401).json({ message: "계정이 비활성화되었거나 삭제되었습니다. 관리자에게 문의하세요." }));
+      }
+      // 역할·팀·이름·현장 변경을 세션에 반영 (권한 검사는 세션 값을 사용하므로)
+      su.role = cur.role; su.teamId = cur.teamId; su.name = cur.name; su.site = cur.site;
+
+      // 승인 대기(PENDING): 로그아웃·조회 일부(대시보드·공지 등)만 허용
+      if (cur.role === 'PENDING') {
+        const path = req.path;
+        const allowed = path.startsWith('/auth/')
+          || path === '/admin/impersonate/exit'  // 관리자가 승인대기 계정으로 테스트 로그인한 경우 복귀 허용
+          || (req.method === 'GET' && PENDING_GET_ALLOW.some(pre => path === pre || path.startsWith(pre + '/') || path.startsWith(pre + '?') || (pre.endsWith('/') && path.startsWith(pre))))
+          || (req.method === 'POST' && /^\/notices\/[^/]+\/mark-read$/.test(path));
+        if (!allowed) return res.status(403).json({ message: "관리자 승인 후 이용할 수 있습니다." });
+      }
+      next();
+    } catch (e) {
+      next(e);
+    }
+  });
+
   // Strict rate limiter for authentication endpoints: 5 requests per 15 minutes
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
@@ -331,7 +406,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/auth/login", async (req, res) => {
+  // 로그인 전용 제한: 같은 IP+아이디 조합 15분 30회 (계정 잠금과 별개로 무차별 대입 완화)
+  const loginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    keyGenerator: (req: any) => `${ipKeyGenerator(req.ip || '')}|${String(req.body?.username || '').toLowerCase()}`,
+    message: { message: "로그인 시도가 너무 많습니다. 15분 후 다시 시도해주세요." },
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  const LOGIN_MAX_FAILS = 5;
+  const LOGIN_LOCK_MINUTES = 15;
+
+  app.post("/api/auth/login", loginLimiter, async (req, res) => {
     try {
       const { username, password } = req.body;
       if (!username || !password) {
@@ -346,11 +433,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(401).json({ message: "잘못된 사용자명 또는 비밀번호입니다" });
       }
 
+      // 계정 잠금 (연속 실패 시)
+      if (user.lockedUntil && user.lockedUntil > new Date()) {
+        const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
+        logLoginFailed(req, username, 'account_locked').catch(() => {});
+        return res.status(423).json({ message: `로그인 실패가 반복되어 계정이 잠겼습니다. ${mins}분 후 다시 시도하거나 비밀번호 찾기를 이용하세요.` });
+      }
+
       const validPassword = await bcrypt.compare(password, user.password);
 
       if (!validPassword) {
         logLoginFailed(req, username, 'wrong_password').catch(() => {});
-        return res.status(401).json({ message: "잘못된 사용자명 또는 비밀번호입니다" });
+        const fails = (user.failedLoginAttempts || 0) + 1;
+        const lock = fails >= LOGIN_MAX_FAILS;
+        await prisma.user.update({
+          where: { id: user.id },
+          data: lock
+            ? { failedLoginAttempts: 0, lockedUntil: new Date(Date.now() + LOGIN_LOCK_MINUTES * 60000) }
+            : { failedLoginAttempts: fails },
+        }).catch(() => {});
+        if (lock) {
+          return res.status(423).json({ message: `비밀번호를 ${LOGIN_MAX_FAILS}회 틀려 ${LOGIN_LOCK_MINUTES}분간 로그인이 제한됩니다. 비밀번호 찾기를 이용할 수 있습니다.` });
+        }
+        return res.status(401).json({ message: `잘못된 사용자명 또는 비밀번호입니다 (${fails}/${LOGIN_MAX_FAILS}회)` });
+      }
+
+      if (user.failedLoginAttempts || user.lockedUntil) {
+        await prisma.user.update({ where: { id: user.id }, data: { failedLoginAttempts: 0, lockedUntil: null } }).catch(() => {});
       }
 
       // 비활성화된 계정 차단
@@ -419,9 +528,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const targetUserId = req.params.userId;
       const target = await prisma.user.findUnique({
         where: { id: targetUserId },
-        select: { id: true, username: true, role: true, teamId: true, name: true, site: true },
+        select: { id: true, username: true, role: true, teamId: true, name: true, site: true, sites: true, status: true },
       });
       if (!target) return res.status(404).json({ message: "대상 사용자를 찾을 수 없습니다" });
+      // 다른 관리자·비활성 계정으로는 가장 불가 (관리자 행위가 다른 관리자 이력에 섞이는 것 방지,
+      // 비활성 계정은 세션 재검증에서 즉시 로그아웃되어 관리자 세션까지 끊김)
+      if (target.role === 'ADMIN') return res.status(400).json({ message: "다른 관리자 계정으로는 테스트 로그인할 수 없습니다" });
+      if ((target as any).status === 'SUSPENDED') return res.status(400).json({ message: "비활성화된 계정으로는 테스트 로그인할 수 없습니다" });
 
       // 최초 impersonation일 때만 원래 admin 백업
       if (!originalAdmin) {
@@ -440,6 +553,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         teamId: target.teamId,
         name: target.name,
         site: target.site,
+        sites: target.sites ? target.sites.split(',').map((x: string) => x.trim()).filter(Boolean) : [],
       };
 
       console.log(`[Impersonate] ${originalAdmin?.username || currentUser.username} → ${target.username} (${target.name})`);
@@ -485,6 +599,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       if (!admin) return res.status(404).json({ message: "원래 admin 계정을 찾을 수 없습니다" });
 
+      const impersonatedUsername = req.session.user?.username;  // 세션 복원 전에 기록
       req.session.user = {
         id: admin.id,
         username: admin.username,
@@ -502,7 +617,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           event: 'IMPERSONATE_END',
           adminId: admin.id,
           adminUsername: admin.username,
-          previouslyAs: req.session.user?.username,
+          previouslyAs: impersonatedUsername,
         },
       }).catch(() => {});
 
@@ -635,7 +750,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let emailSent = false;
       try {
         const { sendEmailByType } = await import('./simpleEmailService');
-        const resetUrl = `${req.headers.origin || process.env.BASE_URL || 'http://localhost:5173'}/reset-password/${token}`;
+        // 링크 주소는 서버 설정(BASE_URL)으로만 — 요청 Origin 헤더를 쓰면 공격자 사이트로 재설정 링크를 보낼 수 있음
+        const resetUrl = `${process.env.BASE_URL || `${req.protocol}://${req.get('host')}`}/reset-password/${token}`;
         const emailResult = await sendEmailByType('PASSWORD_RESET_LINK', user.email, user.id, {
           USER_NAME: user.name || user.username,
           RESET_URL: resetUrl,
@@ -776,7 +892,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let emailSent = false;
       try {
         const { sendEmailByType } = await import('./simpleEmailService');
-        const loginUrl = `${req.headers.origin || process.env.BASE_URL || 'http://localhost:5173'}/login`;
+        const loginUrl = `${process.env.BASE_URL || `${req.protocol}://${req.get('host')}`}/login`;
         const emailResult = await sendEmailByType('FIND_USERNAME', email, user.id, {
           USER_NAME: user.name || '회원',
           USERNAME: user.username,
@@ -906,9 +1022,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Users can update their own profile, admins can update any
   app.put("/api/users/:userId", requireAuth, requireOwnership(), async (req, res) => {
     try {
-      const { name, site, password } = req.body;
-      const data: any = { name, site };
-      if (password) { data.password = await bcrypt.hash(password, 10); }
+      const { name, site, password, currentPassword } = req.body;
+      const caller = req.session.user!;
+      const isAdmin = caller.role === 'ADMIN';
+      const data: any = {};
+      if (name !== undefined) data.name = name;
+      // 현장 변경은 관리자만 (현장에 따라 조회 범위가 달라짐)
+      if (site !== undefined && isAdmin) data.site = site;
+      if (password) {
+        if (String(password).length < 8) return res.status(400).json({ message: "비밀번호는 8자 이상이어야 합니다." });
+        // 본인 변경은 현재 비밀번호 확인 (세션 탈취 시 계정 영구 장악 방지)
+        if (!isAdmin) {
+          const me = await prisma.user.findUnique({ where: { id: req.params.userId }, select: { password: true } });
+          if (!me?.password || !currentPassword || !(await bcrypt.compare(String(currentPassword), me.password))) {
+            return res.status(400).json({ message: "현재 비밀번호가 올바르지 않습니다." });
+          }
+        }
+        data.password = await bcrypt.hash(password, 10);
+      }
       const updatedUser = await prisma.user.update({ where: { id: req.params.userId }, data, select: SAFE_USER_SELECT });
       res.json(updatedUser);
     } catch (error) { res.status(500).json({ message: "Failed to update user" }); }
@@ -941,6 +1072,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         data: { role },
         select: SAFE_USER_SELECT,
       });
+      invalidateUserState(req.params.userId);  // 기존 세션에도 즉시 반영
       res.json(updatedUser);
     } catch (error) { res.status(500).json({ message: "Failed to update role" }); }
   });
@@ -1174,11 +1306,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Admin-only: Delete user
   // 해당 사용자의 로그인 세션 즉시 종료 (비활성화·삭제 시 기존 세션으로 계속 사용하는 것 방지)
-  const killUserSessions = (userId: string) =>
-    prisma.$executeRaw`DELETE FROM "user_sessions" WHERE (sess::jsonb #>> '{user,id}') = ${userId}`.catch((e) => {
-      console.error('[killUserSessions] 실패:', e);
-      return 0;
-    });
+  // 세션은 메모리 저장소 — 캐시만 비우면 다음 요청에서 세션 재검증 미들웨어가 즉시 로그아웃 처리
+  const killUserSessions = async (userId: string) => { invalidateUserState(userId); };
 
   // 사용자 삭제: 업무 이력(TBM 서명·공지·교육·결재·잠재위험·위험성평가 등)이 하나라도 있으면
   // 실제 삭제 대신 비활성화(SUSPENDED) — cascade로 과거 기록이 사라지거나 FK 오류로 실패하던 문제 방지
@@ -1265,6 +1394,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         },
         select: SAFE_USER_SELECT,
       });
+      invalidateUserState(userId);
 
       res.json({
         message: "사용자가 승인되었습니다",
@@ -1966,7 +2096,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await canManageTeam(req.session.user!, teamId))) {
         return res.status(403).json({ message: "본인 팀의 멤버만 관리할 수 있습니다." });
       }
+      // 관리자·안전팀이 아니면 소속 팀이 없는 일반 사용자만 끌어올 수 있음 (다른 팀원·관리자 빼오기 방지)
+      const target = await prisma.user.findUnique({ where: { id: userId }, select: { teamId: true, role: true } });
+      if (!target) return res.status(404).json({ message: "사용자를 찾을 수 없습니다." });
+      const caller = req.session.user!;
+      if (!['ADMIN', 'SAFETY_TEAM'].includes(caller.role)) {
+        if (target.role === 'ADMIN' || target.role === 'SAFETY_TEAM') return res.status(403).json({ message: "관리자·안전팀 계정은 팀에 추가할 수 없습니다." });
+        if (target.teamId && target.teamId !== teamId) return res.status(403).json({ message: "다른 팀 소속 사용자입니다. 관리자에게 팀 이동을 요청하세요." });
+      }
       const updatedUser = await prisma.user.update({ where: { id: userId }, data: { teamId }, select: SAFE_USER_SELECT });
+      invalidateUserState(userId);
       res.status(201).json(updatedUser);
     } catch (error) { res.status(500).json({ message: "Failed to add member" }); }
   });
@@ -1978,7 +2117,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await canManageTeam(req.session.user!, teamId))) {
         return res.status(403).json({ message: "본인 팀의 멤버만 관리할 수 있습니다." });
       }
-      await prisma.user.update({ where: { id: req.params.userId }, data: { teamId: null } });
+      // 이 팀 소속인 경우만 제외 (다른 팀 사용자를 팀에서 빼는 것 방지)
+      const r = await prisma.user.updateMany({ where: { id: req.params.userId, teamId }, data: { teamId: null } });
+      if (r.count === 0) return res.status(404).json({ message: "이 팀 소속 사용자가 아닙니다." });
+      invalidateUserState(req.params.userId);
       res.status(204).send();
     } catch (error) { res.status(500).json({ message: "Failed to remove member" }); }
   });
@@ -1999,6 +2141,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.put("/api/teams/:teamId/approver", requireAuth, requireRole('ADMIN', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'EXECUTIVE', 'APPROVER'), async (req, res) => {
     try {
       const { userId } = req.body;
+      // 관리 권한 있는 팀만 (다른 팀 결재자를 자신으로 바꿔 결재하는 것 방지), 관리자 외엔 본인 지정 불가
+      const approverTeamId = parseInt(req.params.teamId);
+      const caller = req.session.user!;
+      if (!(await canManageTeam(caller, approverTeamId))) {
+        return res.status(403).json({ message: "본인 팀의 결재자만 지정할 수 있습니다." });
+      }
+      if (userId && userId === caller.id && caller.role !== 'ADMIN') {
+        return res.status(403).json({ message: "본인을 결재자로 지정할 수 없습니다." });
+      }
 
       // userId가 null이 아닌 경우 역할 검증
       if (userId) {
@@ -2139,6 +2290,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const teamMember = await prisma.$transaction(async (tx) => {
         const before = await tx.teamMember.findUnique({ where: { id: parseInt(memberId) } });
         if (!before) throw new Error('팀원을 찾을 수 없습니다');
+        // URL의 팀 소속 팀원만 (다른 팀 팀원 id로 수정·삭제하는 것 방지)
+        if (before.teamId !== parseInt(teamId)) throw new Error('팀원을 찾을 수 없습니다');
 
         const updated = await tx.teamMember.update({
           where: { id: parseInt(memberId) },
@@ -2202,6 +2355,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await prisma.$transaction(async (tx) => {
         const before = await tx.teamMember.findUnique({ where: { id: parseInt(memberId) } });
         if (!before) throw new Error('팀원을 찾을 수 없습니다');
+        // URL의 팀 소속 팀원만 (다른 팀 팀원 id로 수정·삭제하는 것 방지)
+        if (before.teamId !== parseInt(teamId)) throw new Error('팀원을 찾을 수 없습니다');
 
         // 이미 비활성이면 히스토리 중복 방지
         if (!before.isActive) {
@@ -3826,7 +3981,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 username: true
               }
             },
-            _count: { select: { noticeReads: true } },
+            _count: { select: { noticeReads: { where: { user: { status: 'ACTIVE', role: { not: 'PENDING' } } } } } },  // 수신 대상(활성) 기준 조회수
           }
         });
 
@@ -3889,7 +4044,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               select: { id: true, name: true, role: true }
             },
             attachments: true,
-            _count: { select: { noticeReads: true } },
+            _count: { select: { noticeReads: { where: { user: { status: 'ACTIVE', role: { not: 'PENDING' } } } } } },  // 수신 대상(활성) 기준 조회수
           }
         });
 
@@ -3940,7 +4095,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               select: { id: true, name: true, username: true }
             },
             attachments: true,
-            _count: { select: { noticeReads: true } },
+            _count: { select: { noticeReads: { where: { user: { status: 'ACTIVE', role: { not: 'PENDING' } } } } } },  // 수신 대상(활성) 기준 조회수
           }
         });
 
@@ -4048,7 +4203,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // 조회자 목록 — 모든 로그인 사용자가 열람 가능 (조회 투명성 요구)
       const readers = await prisma.noticeRead.findMany({
-        where: { noticeId },
+        where: { noticeId, user: { status: 'ACTIVE', role: { not: 'PENDING' } } },  // 전체 대상과 같은 기준
         include: {
           user: {
             select: {
@@ -4127,13 +4282,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
           content,
           category: category || 'GENERAL',
           authorId: req.session.user!.id,
-          imageUrl: imageUrl || null,
-          attachmentUrl: attachmentUrl || null,
+          imageUrl: safeUrlOrNull(imageUrl),
+          attachmentUrl: safeUrlOrNull(attachmentUrl),
           attachmentName: attachmentName || null,
-          videoUrl: videoUrl || null,
+          videoUrl: safeUrlOrNull(videoUrl),
           videoType: videoType || null,
-          attachments: attachments && attachments.length > 0 ? {
-            create: attachments.map((att: any) => ({
+          attachments: safeAttachments(attachments)?.length ? {
+            create: safeAttachments(attachments)!.map((att: any) => ({
               url: att.url,
               name: att.name,
               type: att.type || 'file',
@@ -4168,23 +4323,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { title, content, imageUrl, attachmentUrl, attachmentName, attachments, videoUrl, videoType } = req.body;
 
-      // Delete existing attachments and create new ones
-      await prisma.attachment.deleteMany({
+      // 기존 첨부 삭제 + 수정을 한 트랜잭션으로 (수정 실패 시 첨부만 사라지던 문제)
+      const cleanAtt = safeAttachments(attachments);
+      const updatedNotice = await prisma.$transaction(async (tx) => {
+      await tx.attachment.deleteMany({
         where: { noticeId: req.params.noticeId }
       });
 
-      const updatedNotice = await prisma.notice.update({
+      return tx.notice.update({
         where: { id: req.params.noticeId },
         data: {
           title,
           content,
-          imageUrl,
-          attachmentUrl,
+          imageUrl: imageUrl === undefined ? undefined : safeUrlOrNull(imageUrl),
+          attachmentUrl: attachmentUrl === undefined ? undefined : safeUrlOrNull(attachmentUrl),
           attachmentName,
-          videoUrl,
+          videoUrl: videoUrl === undefined ? undefined : safeUrlOrNull(videoUrl),
           videoType,
-          attachments: attachments ? {
-            create: attachments.map((att: any) => ({
+          attachments: cleanAtt ? {
+            create: cleanAtt.map((att: any) => ({
               url: att.url,
               name: att.name,
               type: att.type || 'file',
@@ -4195,6 +4352,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           } : undefined
         },
         include: { attachments: true }
+      });
       });
       res.json(updatedNotice);
     } catch (error) {
@@ -4254,14 +4412,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const { content, imageUrl, attachments } = req.body;
+      const cleanCommentAtt = safeAttachments(attachments);
       const newComment = await prisma.comment.create({
         data: {
           content,
-          imageUrl,
+          imageUrl: safeUrlOrNull(imageUrl),
           noticeId: req.params.noticeId,
           authorId: req.session.user!.id,
-          attachments: attachments ? {
-            create: attachments.map((att: any) => ({
+          attachments: cleanCommentAtt ? {
+            create: cleanCommentAtt.map((att: any) => ({
               url: att.url,
               name: att.name,
               type: att.type || 'file',
@@ -8139,9 +8298,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const originalName = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
       let finalPath = req.file.path;
       let finalSize = req.file.size;
+      let wasCompressed = false;
 
-      // Auto-compress images over 2MB
-      if (req.file.mimetype.startsWith('image/')) {
+      // Auto-compress images over 2MB (GIF는 애니메이션이 사라지므로 제외)
+      if (req.file.mimetype.startsWith('image/') && req.file.mimetype !== 'image/gif') {
         const fileSizeInMB = req.file.size / (1024 * 1024);
 
         if (fileSizeInMB > 2) {
@@ -8164,6 +8324,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               fs.unlinkSync(req.file.path);
               finalPath = compressedPath;
               finalSize = compressedSize;
+              wasCompressed = true;
             } else {
               // Still too large even after compression
               fs.unlinkSync(req.file.path);
@@ -8182,8 +8343,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Create URL-safe filename with timestamp and sanitized original name
       const timestamp = Date.now();
       // Extract file extension
-      const ext = path.extname(originalName);
-      const nameWithoutExt = path.basename(originalName, ext);
+      const origExt = path.extname(originalName);
+      const nameWithoutExt = path.basename(originalName, origExt);
+      // JPEG로 재압축했으면 확장자·MIME도 JPEG로 (PNG 확장자에 JPEG 내용이 들어가던 문제)
+      const ext = wasCompressed ? '.jpg' : origExt;
       // Sanitize filename: replace spaces and special characters
       const sanitizedName = nameWithoutExt
         .replace(/\s+/g, '_')  // Replace spaces with underscore
@@ -8196,7 +8359,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { url, mimeType: resolvedMime } = await uploadToStorage(
         finalPath,
         safeFileName,
-        req.file.mimetype,
+        wasCompressed ? 'image/jpeg' : req.file.mimetype,
         uploadDir
       );
 
@@ -8244,9 +8407,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const originalName = Buffer.from(file.originalname, 'latin1').toString('utf8');
           let finalPath = file.path;
           let finalSize = file.size;
+          let wasCompressed = false;
 
-          // Auto-compress images over 2MB
-          if (file.mimetype.startsWith('image/')) {
+          // Auto-compress images over 2MB (GIF 제외)
+          if (file.mimetype.startsWith('image/') && file.mimetype !== 'image/gif') {
             const fileSizeInMB = file.size / (1024 * 1024);
 
             if (fileSizeInMB > 2) {
@@ -8268,6 +8432,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                   fs.unlinkSync(file.path);
                   finalPath = compressedPath;
                   finalSize = compressedSize;
+                  wasCompressed = true;
                 } else {
                   // Still too large after compression, skip this file
                   fs.unlinkSync(file.path);
@@ -8286,8 +8451,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const timestamp = Date.now();
           const random = Math.floor(Math.random() * 10000);
           // Extract file extension
-          const ext = path.extname(originalName);
-          const nameWithoutExt = path.basename(originalName, ext);
+          const origExt = path.extname(originalName);
+          const nameWithoutExt = path.basename(originalName, origExt);
+          const ext = wasCompressed ? '.jpg' : origExt;
           // Sanitize filename: replace spaces and special characters
           const sanitizedName = nameWithoutExt
             .replace(/\s+/g, '_')  // Replace spaces with underscore
@@ -8301,7 +8467,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             const { url, mimeType: resolvedMime } = await uploadToStorage(
               finalPath,
               safeFileName,
-              file.mimetype,
+              wasCompressed ? 'image/jpeg' : file.mimetype,
               uploadDir
             );
 
