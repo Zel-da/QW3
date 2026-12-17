@@ -93,7 +93,14 @@ function excelMemoryGuard(req: Request, res: Response, next: NextFunction) {
 
 export async function registerRoutes(app: Express): Promise<Server> {
 
-  app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+  // 업로드 정적 서빙 — 세션 인증 필수 (서명 이미지·TBM 사진 등 민감 자료 포함)
+  // 이전엔 URL만 알면 누구나 다운로드 가능했음
+  app.use('/uploads', (req, res, next) => {
+    if (!req.session?.user) {
+      return res.status(401).json({ message: '인증이 필요합니다.' });
+    }
+    next();
+  }, express.static(path.join(__dirname, 'uploads')));
 
   const uploadDir = path.join(__dirname, 'uploads');
   if (!fs.existsSync(uploadDir)) {
@@ -232,11 +239,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // General API rate limiter: 100 requests per 15 minutes
   const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 100, // 100 requests per window
+    max: 600, // 15분당 600회 (평균 초당 ~0.67건). 전역 적용용으로 넉넉하게.
     message: { message: "요청이 너무 많습니다. 잠시 후 다시 시도해주세요." },
     standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers
     legacyHeaders: false, // Disable the `X-RateLimit-*` headers
   });
+  // 전역 적용 — DoS·크롤링 저감. 개별 인증·업로드 라우트는 더 엄격한 자체 limiter 사용.
+  app.use('/api', apiLimiter);
 
   // Strict rate limiter for authentication endpoints: 5 requests per 15 minutes
   const authLimiter = rateLimit({
@@ -409,6 +418,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       console.log(`[Impersonate] ${originalAdmin?.username || currentUser.username} → ${target.username} (${target.name})`);
 
+      // 감사 로그 — 보안상 중요. 관리자가 어떤 사용자로 가장했는지 추적.
+      logAudit(req, {
+        action: 'UPDATE',
+        entityType: 'USER',
+        entityId: target.id,
+        metadata: {
+          event: 'IMPERSONATE_START',
+          adminId: originalAdmin?.id || currentUser.id,
+          adminUsername: originalAdmin?.username || currentUser.username,
+          targetUserId: target.id,
+          targetUsername: target.username,
+          targetName: target.name,
+        },
+      }).catch(() => {});
+
       res.json({
         message: `${target.name || target.username} 계정으로 로그인 되었습니다`,
         user: req.session.user,
@@ -443,6 +467,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
         name: admin.name,
         site: admin.site,
       };
+      // 감사 로그: impersonation 종료
+      logAudit(req, {
+        action: 'UPDATE',
+        entityType: 'USER',
+        entityId: admin.id,
+        metadata: {
+          event: 'IMPERSONATE_END',
+          adminId: admin.id,
+          adminUsername: admin.username,
+          previouslyAs: req.session.user?.username,
+        },
+      }).catch(() => {});
+
       delete req.session.originalAdmin;
 
       console.log(`[Impersonate] exit → ${admin.username}`);
@@ -8859,7 +8896,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   }
 
   // 기간 공휴일 추가 API (여러 날짜 한번에 등록)
-  app.post("/api/holidays/range", requireAuth, async (req, res) => {
+  app.post("/api/holidays/range", requireAuth, requireRole("ADMIN"), async (req, res) => {
     try {
       const { startDate, endDate, name, isRecurring, site } = req.body;
 
@@ -8971,7 +9008,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // 한국 공휴일 API 연동 (먼저 정의해야 /api/holidays보다 우선 매칭됨)
-  app.post("/api/holidays/fetch-korean", requireAuth, async (req, res) => {
+  app.post("/api/holidays/fetch-korean", requireAuth, requireRole("ADMIN"), async (req, res) => {
     try {
       const { year } = req.body;
       const targetYear = year || new Date().getFullYear();
@@ -9134,7 +9171,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // 공휴일 추가
-  app.post("/api/holidays", requireAuth, async (req, res) => {
+  app.post("/api/holidays", requireAuth, requireRole("ADMIN"), async (req, res) => {
     try {
       console.log("🗓️ Holiday POST request body:", JSON.stringify(req.body));
       const { date, name, isRecurring, site } = req.body;
@@ -9192,7 +9229,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // 공휴일 수정
-  app.put("/api/holidays/:id", requireAuth, async (req, res) => {
+  app.put("/api/holidays/:id", requireAuth, requireRole("ADMIN"), async (req, res) => {
     try {
       const { id } = req.params;
       const { date, name, isRecurring, site } = req.body;
@@ -9215,7 +9252,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // 공휴일 삭제
-  app.delete("/api/holidays/:id", requireAuth, async (req, res) => {
+  app.delete("/api/holidays/:id", requireAuth, requireRole("ADMIN"), async (req, res) => {
     try {
       const { id } = req.params;
 
@@ -9231,7 +9268,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // 공휴일 일괄 삭제
-  app.delete("/api/holidays", requireAuth, async (req, res) => {
+  app.delete("/api/holidays", requireAuth, requireRole("ADMIN"), async (req, res) => {
     try {
       const { ids } = req.body;
 
@@ -10198,7 +10235,7 @@ ${JSON.stringify(toolResults, null, 2)}
   });
 
   // 입력값 저장 (다음 다운로드 시 기본값)
-  app.put("/api/settings/education-params", requireAuth, async (req, res) => {
+  app.put("/api/settings/education-params", requireAuth, requireRole("ADMIN", "SAFETY_TEAM"), async (req, res) => {
     try {
       const { site, maleCount, femaleCount, maleExclude, femaleExclude, nonCompletionNote } = req.body;
       if (!site) return res.status(400).json({ message: "site 필수" });
