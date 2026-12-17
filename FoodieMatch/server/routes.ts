@@ -18,6 +18,7 @@ import rateLimit from "express-rate-limit";
 // 결재 이메일 템플릿은 DB 템플릿으로 전환됨 (APPROVAL_REQUEST, APPROVAL_APPROVED, APPROVAL_REJECTED)
 // R2 Storage for cloud deployment
 import { uploadToStorage, isR2Enabled, getStorageMode, updateR2ContentType, resolveMimeType } from "./r2Storage";
+import { SAFE_USER_SELECT } from "./lib/safeUserSelect";
 // Google Gemini AI
 import { GoogleGenAI, Type } from "@google/genai";
 import { chatbotTools, executeTool } from "./chatbotFunctions";
@@ -274,8 +275,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
           site: site || null,
         },
       });
-      req.session.user = { id: user.id, username: user.username, role: user.role, teamId: user.teamId, name: user.name, site: user.site };
-      res.json({ id: user.id, username: user.username, role: user.role, teamId: user.teamId, name: user.name, site: user.site });
+      // 세션 fixation 방지: 가입 전 발급된 세션 ID 폐기 후 새로 생성
+      req.session.regenerate((regenErr) => {
+        if (regenErr) {
+          console.error('Session regenerate error:', regenErr);
+          return res.status(500).json({ message: "세션 생성 중 오류가 발생했습니다" });
+        }
+        req.session.user = { id: user.id, username: user.username, role: user.role, teamId: user.teamId, name: user.name, site: user.site };
+        req.session.save((saveErr) => {
+          if (saveErr) {
+            console.error('Session save error:', saveErr);
+            return res.status(500).json({ message: "세션 저장 중 오류가 발생했습니다" });
+          }
+          res.json({ id: user.id, username: user.username, role: user.role, teamId: user.teamId, name: user.name, site: user.site });
+        });
+      });
     } catch (error) {
       console.error('Registration error:', error);
       res.status(500).json({ message: "회원가입 중 오류가 발생했습니다" });
@@ -312,18 +326,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Set session user data
       const sitesArray = user.sites ? user.sites.split(',').map((s: string) => s.trim()).filter(Boolean) : [];
-      req.session.user = { id: user.id, username: user.username, role: user.role, teamId: user.teamId, name: user.name, site: user.site, sites: sitesArray };
 
-      // 성공 감사 로그 (비동기)
-      logLoginSuccess(req, user.id).catch(() => {});
-
-      // Explicitly save session before sending response
-      req.session.save((err) => {
-        if (err) {
-          console.error('Session save error:', err);
-          return res.status(500).json({ message: "세션 저장 중 오류가 발생했습니다" });
+      // 세션 fixation 방지: 로그인 전 세션 ID 폐기 후 새로 발급
+      req.session.regenerate((regenErr) => {
+        if (regenErr) {
+          console.error('Session regenerate error:', regenErr);
+          return res.status(500).json({ message: "세션 생성 중 오류가 발생했습니다" });
         }
-        res.json({ id: user.id, username: user.username, role: user.role, teamId: user.teamId, name: user.name, site: user.site, sites: sitesArray });
+        req.session.user = { id: user.id, username: user.username, role: user.role, teamId: user.teamId, name: user.name, site: user.site, sites: sitesArray };
+
+        // 성공 감사 로그 (비동기)
+        logLoginSuccess(req, user.id).catch(() => {});
+
+        // Explicitly save session before sending response
+        req.session.save((err) => {
+          if (err) {
+            console.error('Session save error:', err);
+            return res.status(500).json({ message: "세션 저장 중 오류가 발생했습니다" });
+          }
+          res.json({ id: user.id, username: user.username, role: user.role, teamId: user.teamId, name: user.name, site: user.site, sites: sitesArray });
+        });
       });
     } catch (error) {
       console.error('Login error:', error);
@@ -622,7 +644,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const resetToken = await prisma.passwordResetToken.findUnique({
         where: { token },
-        include: { user: true }
+        include: { user: { select: SAFE_USER_SELECT } }
       });
 
       if (!resetToken) {
@@ -827,6 +849,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Admin-only: Update user role
+  const ALLOWED_ROLES = new Set([
+    'ADMIN', 'SAFETY_TEAM', 'TEAM_LEADER', 'EXECUTIVE_LEADER',
+    'APPROVER', 'EXECUTIVE', 'SITE_MANAGER', 'CONTRACTOR', 'MANAGER',
+  ]);
   app.put("/api/users/:userId/role", requireAuth, requireRole('ADMIN'), async (req, res) => {
     try {
       const { role } = req.body;
@@ -837,7 +863,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
           message: "활성 사용자를 가입대기 상태로 되돌릴 수 없습니다. 비활성화하려면 '비활성화' 버튼을 사용하세요.",
         });
       }
-      const updatedUser = await prisma.user.update({ where: { id: req.params.userId }, data: { role } });
+      if (typeof role !== 'string' || !ALLOWED_ROLES.has(role)) {
+        return res.status(400).json({ message: `허용되지 않은 역할입니다. (허용: ${Array.from(ALLOWED_ROLES).join(', ')})` });
+      }
+      // 자기 자신의 role 변경 금지 (권한 상실·순환 상승 방지)
+      if (req.params.userId === req.session.user!.id) {
+        return res.status(400).json({ message: "자신의 역할은 변경할 수 없습니다." });
+      }
+      const updatedUser = await prisma.user.update({
+        where: { id: req.params.userId },
+        data: { role },
+        select: SAFE_USER_SELECT,
+      });
       res.json(updatedUser);
     } catch (error) { res.status(500).json({ message: "Failed to update role" }); }
   });
@@ -1343,8 +1380,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         where: whereClause,
         orderBy: [{ displayOrder: 'asc' }, { name: 'asc' }],
         include: {
-          leader: true,
-          approver: true,
+          leader: { select: SAFE_USER_SELECT },
+          approver: { select: SAFE_USER_SELECT },
           department: true,
         }
       });
@@ -1459,8 +1496,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         where: { id: parseInt(req.params.teamId) },
         include: {
           members: true,
-          leader: true,
-          approver: true,
+          leader: { select: SAFE_USER_SELECT },
+          approver: { select: SAFE_USER_SELECT },
           department: true,
         }
       });
@@ -1498,7 +1535,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           site,
           departmentId: departmentId ? parseInt(departmentId) : null,
         },
-        include: { leader: true, approver: true, department: true }
+        include: { leader: { select: SAFE_USER_SELECT }, approver: { select: SAFE_USER_SELECT }, department: true }
       });
 
       console.log(`팀 생성: ${name} (${site})`);
@@ -1548,7 +1585,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             departmentId: departmentId === null || departmentId === '' ? null : parseInt(departmentId),
           }),
         },
-        include: { leader: true, approver: true, department: true }
+        include: { leader: { select: SAFE_USER_SELECT }, approver: { select: SAFE_USER_SELECT }, department: true }
       });
 
       console.log(`팀 수정: ${updatedTeam.name}`);
@@ -1683,20 +1720,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/teams/:teamId/members", requireAuth, requireRole('ADMIN', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'EXECUTIVE', 'APPROVER'), async (req, res) => {
+  // 본인 팀(소속 or 리더) 또는 ADMIN/SAFETY_TEAM만 멤버 관리 허용 (IDOR 차단)
+  const canManageTeam = async (sessionUser: any, teamId: number): Promise<boolean> => {
+    if (['ADMIN', 'SAFETY_TEAM'].includes(sessionUser.role)) return true;
+    if (sessionUser.teamId === teamId) return true;
+    const asLeader = await prisma.team.findFirst({ where: { id: teamId, leaderId: sessionUser.id }, select: { id: true } });
+    return !!asLeader;
+  };
+
+  app.post("/api/teams/:teamId/members", requireAuth, requireRole('ADMIN', 'SAFETY_TEAM', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'EXECUTIVE', 'APPROVER'), async (req, res) => {
     try {
       const { userId } = req.body;
       const teamId = parseInt(req.params.teamId);
-      if (isNaN(teamId)) {
-        return res.status(400).json({ message: "Invalid team ID" });
+      if (isNaN(teamId)) return res.status(400).json({ message: "Invalid team ID" });
+      if (!(await canManageTeam(req.session.user!, teamId))) {
+        return res.status(403).json({ message: "본인 팀의 멤버만 관리할 수 있습니다." });
       }
-      const updatedUser = await prisma.user.update({ where: { id: userId }, data: { teamId } });
+      const updatedUser = await prisma.user.update({ where: { id: userId }, data: { teamId }, select: SAFE_USER_SELECT });
       res.status(201).json(updatedUser);
     } catch (error) { res.status(500).json({ message: "Failed to add member" }); }
   });
 
-  app.delete("/api/teams/:teamId/members/:userId", requireAuth, requireRole('ADMIN', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'EXECUTIVE', 'APPROVER'), async (req, res) => {
+  app.delete("/api/teams/:teamId/members/:userId", requireAuth, requireRole('ADMIN', 'SAFETY_TEAM', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'EXECUTIVE', 'APPROVER'), async (req, res) => {
     try {
+      const teamId = parseInt(req.params.teamId);
+      if (isNaN(teamId)) return res.status(400).json({ message: "Invalid team ID" });
+      if (!(await canManageTeam(req.session.user!, teamId))) {
+        return res.status(403).json({ message: "본인 팀의 멤버만 관리할 수 있습니다." });
+      }
       await prisma.user.update({ where: { id: req.params.userId }, data: { teamId: null } });
       res.status(204).send();
     } catch (error) { res.status(500).json({ message: "Failed to remove member" }); }
@@ -1746,8 +1797,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         where: { id: parseInt(req.params.teamId) },
         data: { approverId: userId },
         include: {
-          leader: true,
-          approver: true
+          leader: { select: SAFE_USER_SELECT },
+          approver: { select: SAFE_USER_SELECT }
         }
       });
 
@@ -2282,7 +2333,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // 1. Team의 approverId 조회
       const team = await prisma.team.findUnique({
         where: { id: teamId },
-        include: { approver: true }
+        include: { approver: { select: SAFE_USER_SELECT } }
       });
 
       if (!team) {
@@ -2358,8 +2409,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           requesterSignature: requesterSignature || null
         },
         include: {
-          requester: true,
-          approver: true,
+          requester: { select: SAFE_USER_SELECT },
+          approver: { select: SAFE_USER_SELECT },
           monthlyReport: {
             include: {
               team: true
@@ -2500,8 +2551,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           status: 'PENDING'
         },
         include: {
-          requester: true,
-          approver: true,
+          requester: { select: SAFE_USER_SELECT },
+          approver: { select: SAFE_USER_SELECT },
           monthlyReport: true
         }
       });
@@ -2524,8 +2575,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           status: 'PENDING'
         },
         include: {
-          requester: true,
-          approver: true,
+          requester: { select: SAFE_USER_SELECT },
+          approver: { select: SAFE_USER_SELECT },
           monthlyReport: true
         },
         orderBy: { requestedAt: 'desc' }
@@ -2570,8 +2621,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           executiveSignature: signature || null  // 서명 이미지 저장
         },
         include: {
-          requester: true,
-          approver: true,
+          requester: { select: SAFE_USER_SELECT },
+          approver: { select: SAFE_USER_SELECT },
           monthlyReport: {
             include: {
               team: true
@@ -2637,8 +2688,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           rejectionReason: rejectionReason || '승인 거부'
         },
         include: {
-          requester: true,
-          approver: true,
+          requester: { select: SAFE_USER_SELECT },
+          approver: { select: SAFE_USER_SELECT },
           monthlyReport: {
             include: { team: true }
           }
@@ -2680,8 +2731,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const approval = await prisma.approvalRequest.findUnique({
         where: { id },
         include: {
-          requester: true,
-          approver: true,
+          requester: { select: SAFE_USER_SELECT },
+          approver: { select: SAFE_USER_SELECT },
           monthlyReport: {
             include: { team: true }
           }
@@ -2709,8 +2760,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
             approvedAt: new Date()
           },
           include: {
-            requester: true,
-            approver: true,
+            requester: { select: SAFE_USER_SELECT },
+            approver: { select: SAFE_USER_SELECT },
             monthlyReport: {
               include: { team: true }
             }
@@ -2754,8 +2805,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const approval = await prisma.approvalRequest.findUnique({
         where: { id },
         include: {
-          requester: true,
-          approver: true,
+          requester: { select: SAFE_USER_SELECT },
+          approver: { select: SAFE_USER_SELECT },
           monthlyReport: {
             include: {
               team: true
@@ -2766,6 +2817,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (!approval) {
         return res.status(404).json({ message: "결재 요청을 찾을 수 없습니다" });
+      }
+
+      // IDOR 방지: 요청자·승인자·ADMIN·SAFETY_TEAM만 결재 상세 열람 가능
+      const sessionUser = req.session.user!;
+      const isPrivileged = ['ADMIN', 'SAFETY_TEAM'].includes(sessionUser.role);
+      if (!isPrivileged && approval.requesterId !== sessionUser.id && approval.approverId !== sessionUser.id) {
+        return res.status(403).json({ message: "결재 요청의 당사자(요청자/결재자)만 열람할 수 있습니다." });
       }
 
       res.json(approval);
@@ -2789,7 +2847,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const approvals = await prisma.approvalRequest.findMany({
         where: whereClause,
         include: {
-          approver: true,
+          approver: { select: SAFE_USER_SELECT },
           monthlyReport: {
             include: {
               team: true
@@ -2822,7 +2880,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const approvals = await prisma.approvalRequest.findMany({
         where: whereClause,
         include: {
-          requester: true,
+          requester: { select: SAFE_USER_SELECT },
           monthlyReport: {
             include: {
               team: true
@@ -3812,7 +3870,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const comments = await prisma.comment.findMany({
         where: { noticeId: req.params.noticeId },
-        include: { author: true, attachments: true },
+        include: { author: { select: SAFE_USER_SELECT }, attachments: true },
         orderBy: { createdAt: 'asc' }
       });
       res.json(comments);
@@ -3846,7 +3904,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             }))
           } : undefined
         },
-        include: { author: true, attachments: true },
+        include: { author: { select: SAFE_USER_SELECT }, attachments: true },
       });
       res.status(201).json(newComment);
     } catch (error) {
@@ -3881,7 +3939,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const updatedComment = await prisma.comment.update({
         where: { id: commentId },
         data: { content },
-        include: { author: true, attachments: true }
+        include: { author: { select: SAFE_USER_SELECT }, attachments: true }
       });
 
       res.json(updatedComment);
@@ -4083,7 +4141,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const team = await prisma.team.findUnique({
         where: { id: teamIdNum },
-        include: { approver: true }
+        include: { approver: { select: SAFE_USER_SELECT } }
       });
 
       const checklistTemplate = await prisma.checklistTemplate.findFirst({
@@ -4103,12 +4161,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         include: {
           approvalRequest: {
             include: {
-              requester: true,
-              approver: true
+              requester: { select: SAFE_USER_SELECT },
+              approver: { select: SAFE_USER_SELECT }
             }
           },
           team: true,
-          approver: true
+          approver: { select: SAFE_USER_SELECT }
         }
       });
 
@@ -4327,13 +4385,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const [team, dailyReports, checklistTemplate, teamUsers, teamMembers, monthlyApproval] = await Promise.all([
         prisma.team.findUnique({
           where: { id: teamIdNum },
-          include: { approver: true }
+          include: { approver: { select: SAFE_USER_SELECT } }
         }),
         prisma.dailyReport.findMany({
           where: { teamId: teamIdNum, reportDate: { gte: startDate, lte: endDate } },
           include: {
             reportDetails: { include: { item: true } },
-            reportSignatures: { include: { user: true, member: true } },
+            reportSignatures: { include: { user: { select: SAFE_USER_SELECT }, member: true } },
           },
           orderBy: { reportDate: 'asc' },
         }),
@@ -4355,8 +4413,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           include: {
             approvalRequest: {
               include: {
-                requester: true,
-                approver: true
+                requester: { select: SAFE_USER_SELECT },
+                approver: { select: SAFE_USER_SELECT }
               }
             }
           }
@@ -4639,7 +4697,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               reportDate: { gte: startDate, lte: endDate }
             },
             include: {
-              reportSignatures: { include: { user: true, member: true } },
+              reportSignatures: { include: { user: { select: SAFE_USER_SELECT }, member: true } },
               team: true
             },
             orderBy: { reportDate: 'asc' }
@@ -4931,7 +4989,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const teams = await prisma.team.findMany({
         where: { site: site as string },
         include: {
-          approver: true  // 팀에 지정된 결재 임원 정보
+          approver: { select: SAFE_USER_SELECT }  // 팀에 지정된 결재 임원 정보
         },
         orderBy: [{ displayOrder: 'asc' }, { name: 'asc' }]
       });
@@ -4972,7 +5030,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               },
               include: {
                 reportDetails: { include: { item: true } },
-                reportSignatures: { include: { user: true, member: true } }
+                reportSignatures: { include: { user: { select: SAFE_USER_SELECT }, member: true } }
               },
               orderBy: { reportDate: 'asc' }
             }),
@@ -4994,7 +5052,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 month: monthNum
               },
               include: {
-                approvalRequest: { include: { approver: true, requester: true } }
+                approvalRequest: { include: { approver: { select: SAFE_USER_SELECT }, requester: { select: SAFE_USER_SELECT } } }
               }
             })
           ]);
@@ -5523,7 +5581,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 }
               },
               reportSignatures: {
-                include: { user: true, member: true }
+                include: { user: { select: SAFE_USER_SELECT }, member: true }
               }
             }
           });
@@ -5553,7 +5611,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               }
             },
             reportSignatures: {
-              include: { user: true, member: true }
+              include: { user: { select: SAFE_USER_SELECT }, member: true }
             }
           }
         });
@@ -6254,7 +6312,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               },
               include: {
                 reportSignatures: {
-                  include: { user: true, member: true }
+                  include: { user: { select: SAFE_USER_SELECT }, member: true }
                 }
               },
               orderBy: { reportDate: 'asc' }
@@ -6494,8 +6552,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         },
         include: {
           team: true,
-          reportDetails: { include: { item: true, author: true, attachments: true } },
-          reportSignatures: { include: { user: true, member: true } }
+          reportDetails: { include: { item: true, author: { select: SAFE_USER_SELECT }, attachments: true } },
+          reportSignatures: { include: { user: { select: SAFE_USER_SELECT }, member: true } }
         },
       });
 
@@ -6523,8 +6581,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         where: { id: reportId },
         include: {
           team: true,
-          reportDetails: { include: { item: true, author: true, attachments: true } },
-          reportSignatures: { include: { user: true, member: true } }
+          reportDetails: { include: { item: true, author: { select: SAFE_USER_SELECT }, attachments: true } },
+          reportSignatures: { include: { user: { select: SAFE_USER_SELECT }, member: true } }
         },
       });
       if (!report) return res.status(404).json({ message: "Report not found" });
@@ -6659,7 +6717,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           where: { id: newReport.id },
           include: {
             reportDetails: { include: { attachments: true } },
-            reportSignatures: { include: { user: true, member: true } }
+            reportSignatures: { include: { user: { select: SAFE_USER_SELECT }, member: true } }
           }
       });
       res.status(201).json(fullReport);
@@ -6789,7 +6847,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           where: { id: parsedReportId },
           include: {
             reportDetails: { include: { attachments: true } },
-            reportSignatures: { include: { user: true, member: true } }
+            reportSignatures: { include: { user: { select: SAFE_USER_SELECT }, member: true } }
           }
         });
       });
@@ -7292,7 +7350,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   
 
-    app.get("/api/users/:userId/progress", requireAuth, async (req, res) => {
+    app.get("/api/users/:userId/progress", requireAuth, requireOwnership(), async (req, res) => {
 
       try {
 
@@ -7306,7 +7364,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   
 
-    app.get("/api/users/:userId/progress/:courseId", requireAuth, async (req, res) => {
+    app.get("/api/users/:userId/progress/:courseId", requireAuth, requireOwnership(), async (req, res) => {
 
       try {
 
@@ -7324,7 +7382,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   
 
-    app.put("/api/users/:userId/progress/:courseId", requireAuth, async (req, res) => {
+    app.put("/api/users/:userId/progress/:courseId", requireAuth, requireOwnership(), async (req, res) => {
 
       try {
 
@@ -7412,7 +7470,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     });
 
     // POST endpoint for sendBeacon (페이지 이탈 시 진행률 저장용)
-    app.post("/api/users/:userId/progress/:courseId", requireAuth, async (req, res) => {
+    app.post("/api/users/:userId/progress/:courseId", requireAuth, requireOwnership(), async (req, res) => {
       try {
         const { userId, courseId } = req.params;
         const { progress, completed, currentStep, timeSpent } = req.body;
@@ -7458,14 +7516,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     });
 
-  app.get("/api/users/:userId/assessments", requireAuth, async (req, res) => {
+  app.get("/api/users/:userId/assessments", requireAuth, requireOwnership(), async (req, res) => {
     try {
       const assessments = await prisma.userAssessment.findMany({ where: { userId: req.params.userId } });
       res.json(assessments);
     } catch (error) { res.status(500).json({ message: "Failed to fetch user assessments" }); }
   });
 
-    app.get("/api/users/:userId/assessments/:courseId", requireAuth, async (req, res) => {
+    app.get("/api/users/:userId/assessments/:courseId", requireAuth, requireOwnership(), async (req, res) => {
 
       try {
 
@@ -7481,7 +7539,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     });
 
-  app.post("/api/users/:userId/assessments/:courseId", requireAuth, async (req, res) => {
+  app.post("/api/users/:userId/assessments/:courseId", requireAuth, requireOwnership(), async (req, res) => {
     try {
       const { userId, courseId } = req.params;
       const { score, totalQuestions, passed, attemptNumber } = req.body;
@@ -9423,7 +9481,7 @@ ${FAQ_REFERENCE}
 
         for (const fc of functionCalls) {
           try {
-            const result = await executeTool(fc.name, fc.args || {});
+            const result = await executeTool(fc.name, fc.args || {}, req.session.user?.role || "PENDING");
             toolResults.push({
               name: fc.name,
               result: result
@@ -9592,7 +9650,7 @@ ${JSON.stringify(toolResults, null, 2)}
 
         for (const fc of functionCalls) {
           try {
-            const result = await executeTool(fc.name, fc.args || {});
+            const result = await executeTool(fc.name, fc.args || {}, req.session.user?.role || "PENDING");
             toolResults.push({ name: fc.name, result });
           } catch (err) {
             console.error(`Tool execution error (${fc.name}):`, err);
@@ -11169,7 +11227,7 @@ ${JSON.stringify(toolResults, null, 2)}
           status: 'PENDING',
         },
         include: {
-          assignedTeam: { include: { leader: true } },
+          assignedTeam: { include: { leader: { select: SAFE_USER_SELECT } } },
           createdBy: { select: { id: true, name: true, username: true } },
         },
       });
@@ -11389,7 +11447,7 @@ ${JSON.stringify(toolResults, null, 2)}
       const ra = await prisma.riskAssessment.findUnique({
         where: { id: req.params.id },
         include: {
-          team: { include: { leader: true, approver: true, department: true } },
+          team: { include: { leader: { select: SAFE_USER_SELECT }, approver: { select: SAFE_USER_SELECT }, department: true } },
           process: true,
           author: { select: { id: true, name: true, username: true } },
           approver: { select: { id: true, name: true, username: true } },
@@ -11737,10 +11795,10 @@ ${JSON.stringify(toolResults, null, 2)}
       const ra = await prisma.riskAssessment.findUnique({
         where: { id: req.params.id },
         include: {
-          team: { include: { department: true, approver: true } },
+          team: { include: { department: true, approver: { select: SAFE_USER_SELECT } } },
           process: true,
-          author: true,
-          approver: true,
+          author: { select: SAFE_USER_SELECT },
+          approver: { select: SAFE_USER_SELECT },
           preEducation: true,
           workerOpinions: { orderBy: { sortOrder: 'asc' } },
           safetyInfos: { orderBy: { sortOrder: 'asc' } },
@@ -12021,7 +12079,7 @@ ${JSON.stringify(toolResults, null, 2)}
       if (teamIds && Array.isArray(teamIds) && teamIds.length > 0) where.assignedTeamId = { in: teamIds.map((n: any) => parseInt(n)) };
       const pendings = await prisma.potentialRisk.findMany({
         where,
-        include: { assignedTeam: { include: { leader: true } } },
+        include: { assignedTeam: { include: { leader: { select: SAFE_USER_SELECT } } } },
       });
       let sent = 0, skipped = 0;
       const { sendEmailByType } = await import('./simpleEmailService');

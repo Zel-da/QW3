@@ -498,8 +498,20 @@ export const chatbotTools = [
   }
 ];
 
-// 도구 실행 함수
-export async function executeTool(name: string, params: any) {
+// 관리자·안전팀 전용 tool (PII·행정 데이터 반환 — 비관리자에게 노출 금지)
+const ADMIN_ONLY_TOOLS = new Set([
+  'get_user_list',
+  'get_pending_users',
+  'get_approval_stats',
+  'get_incomplete_education',
+]);
+
+// 도구 실행 함수. callerRole 체크로 PII 노출 차단.
+export async function executeTool(name: string, params: any, callerRole: string = 'PENDING') {
+  if (ADMIN_ONLY_TOOLS.has(name) && !['ADMIN', 'SAFETY_TEAM'].includes(callerRole)) {
+    return { error: '이 정보는 관리자/안전팀만 조회할 수 있습니다.' };
+  }
+
   switch (name) {
     case "get_dashboard_summary":
       return getDashboardSummary(params.site);
