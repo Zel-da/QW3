@@ -368,6 +368,14 @@ export default function MonthlyReportPage() {
     enabled: !!site,
   });
 
+  // 팀별 결재 상태 맵 ('승인완료' / '대기중' / '반려' / '미제출')
+  // 출석 현황 표에서 승인 대기(시계 뱃지) 표시용. 서버 /api/monthly-approvals/status 결과 재활용.
+  const approvalStatusByTeamId = React.useMemo(() => {
+    const map: Record<number, string> = {};
+    for (const t of (approvalStatus?.teams ?? [])) map[t.teamId] = t.status;
+    return map;
+  }, [approvalStatus]);
+
   // Education approval status query (현재 보고 기간 기준)
   const { data: eduApprovalStatus, refetch: refetchEduApproval } = useQuery<EducationApprovalStatus | null>({
     queryKey: ['education-approval-status', site, date.year, date.month],
@@ -1531,11 +1539,19 @@ export default function MonthlyReportPage() {
                             {stripSiteSuffix(team.teamName)}
                           </TableCell>
                           <TableCell className="border border-slate-300 text-center">
-                            {team.hasApproval ? (
-                              <CheckCircle className="h-4 w-4 text-green-600 mx-auto" />
-                            ) : (
-                              <XCircle className="h-4 w-4 text-red-600 mx-auto" />
-                            )}
+                            {(() => {
+                              const apStatus = approvalStatusByTeamId[team.teamId];
+                              if (team.hasApproval || apStatus === '승인완료') {
+                                return <CheckCircle className="h-4 w-4 text-green-600 mx-auto" aria-label="결재 승인" />;
+                              }
+                              if (apStatus === '대기중') {
+                                return <Clock className="h-4 w-4 text-yellow-500 mx-auto animate-pulse" aria-label="결재 대기 중" />;
+                              }
+                              if (apStatus === '반려') {
+                                return <XCircle className="h-4 w-4 text-orange-600 mx-auto" aria-label="결재 반려" />;
+                              }
+                              return <XCircle className="h-4 w-4 text-red-600 mx-auto" aria-label="미제출" />;
+                            })()}
                           </TableCell>
                           <TableCell className="border border-slate-300 text-center">
                             {team.educationCompleted ? (
@@ -1655,8 +1671,16 @@ export default function MonthlyReportPage() {
                       <span>결재/교육 완료</span>
                     </div>
                     <div className="flex items-center gap-2">
+                      <Clock className="h-4 w-4 text-yellow-500" />
+                      <span>결재 대기 중</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <XCircle className="h-4 w-4 text-orange-600" />
+                      <span>결재 반려</span>
+                    </div>
+                    <div className="flex items-center gap-2">
                       <XCircle className="h-4 w-4 text-red-600" />
-                      <span>결재 미완료</span>
+                      <span>결재 미제출</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <Clock className="h-4 w-4 text-orange-600" />

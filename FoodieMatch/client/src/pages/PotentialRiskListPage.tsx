@@ -250,6 +250,7 @@ export default function PotentialRiskListPage() {
                       <TableHead className="min-w-[200px]">위험요소</TableHead>
                       <TableHead className="w-24">상태</TableHead>
                       <TableHead className="w-28">조치일정</TableHead>
+                      <TableHead className="w-28">회신자</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -313,6 +314,15 @@ export default function PotentialRiskListPage() {
                               </span>
                             );
                           })()}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-xs">
+                          {r.repliedBy ? (
+                            <span className="text-foreground">
+                              {r.repliedBy.name || r.repliedBy.username}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">-</span>
+                          )}
                         </TableCell>
                       </TableRow>
                     ))}

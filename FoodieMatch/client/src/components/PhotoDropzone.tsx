@@ -7,6 +7,7 @@ import { useRef, useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { Upload, X, ClipboardPaste, Loader2, ZoomIn, ChevronLeft, ChevronRight, Download } from 'lucide-react';
+import { cn } from '@/lib/utils';
 
 interface Props {
   value: string[];
@@ -14,6 +15,17 @@ interface Props {
   label?: string;
   disabled?: boolean;
   acceptPaste?: boolean;
+}
+
+// 전역 "활성 PhotoDropzone" 추적 — 여러 Dropzone 동시 렌더 시
+// window paste 이벤트가 모두에 꽂혀 사진이 중복 입력되는 버그 방지.
+// 사용자가 가장 최근에 클릭한 Dropzone만 paste 수신.
+let activeDropzoneSymbol: symbol | null = null;
+const activeChangeListeners = new Set<() => void>();
+function setActiveDropzone(sym: symbol | null) {
+  if (activeDropzoneSymbol === sym) return;
+  activeDropzoneSymbol = sym;
+  activeChangeListeners.forEach(fn => fn());
 }
 
 async function uploadFile(file: File): Promise<string> {
@@ -27,11 +39,34 @@ async function uploadFile(file: File): Promise<string> {
 
 export function PhotoDropzone({ value, onChange, label = '사진', disabled, acceptPaste = true }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const idRef = useRef<symbol>(Symbol('PhotoDropzone'));
+  const [isActive, setIsActive] = useState(false);
   const [uploading, setUploading] = useState(0);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [zoom, setZoom] = useState(1);        // 1 = 뷰포트 꽉, 2·3배로 더 확대 가능
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const { toast } = useToast();
+
+  // 활성 Dropzone 변경 구독 — 자기가 활성일 때만 테두리 강조 + paste 수신
+  useEffect(() => {
+    const update = () => setIsActive(activeDropzoneSymbol === idRef.current);
+    activeChangeListeners.add(update);
+    update();
+    return () => { activeChangeListeners.delete(update); };
+  }, []);
+
+  // mousedown 캡쳐 — 사용자가 자기 영역을 클릭하면 자신이 활성이 됨
+  useEffect(() => {
+    if (!acceptPaste || disabled) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (containerRef.current?.contains(e.target as Node)) {
+        setActiveDropzone(idRef.current);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown, true);
+    return () => document.removeEventListener('mousedown', onDocDown, true);
+  }, [acceptPaste, disabled]);
 
   // Lightbox 열릴 때마다 줌·팬 초기화
   useEffect(() => {
@@ -75,6 +110,8 @@ export function PhotoDropzone({ value, onChange, label = '사진', disabled, acc
 
   const onPaste = async (e: ClipboardEvent) => {
     if (!acceptPaste || disabled) return;
+    // 가장 최근에 클릭된 Dropzone만 paste 수신 (여러 Dropzone 동시 렌더링 시 중복 방지)
+    if (activeDropzoneSymbol !== idRef.current) return;
     const items = e.clipboardData?.items;
     if (!items) return;
     const files: File[] = [];
@@ -88,7 +125,7 @@ export function PhotoDropzone({ value, onChange, label = '사진', disabled, acc
     if (files.length > 0) {
       e.preventDefault();
       await handleFiles(files);
-      toast({ title: `${files.length}장 붙여넣기 완료` });
+      toast({ title: `${files.length}장 ${label}에 붙여넣기 완료` });
     }
   };
 
@@ -104,15 +141,32 @@ export function PhotoDropzone({ value, onChange, label = '사진', disabled, acc
   };
 
   return (
-    <div className="space-y-2">
+    <div
+      ref={containerRef}
+      className={cn(
+        'space-y-2 p-2 rounded-md transition-colors',
+        acceptPaste && !disabled && isActive && 'ring-2 ring-blue-400 bg-blue-50/30'
+      )}
+    >
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <span className="text-sm font-medium">{label} ({value.length}장)</span>
+        <span className="text-sm font-medium">
+          {label} ({value.length}장)
+          {acceptPaste && !disabled && isActive && (
+            <span className="ml-2 text-xs text-blue-600 font-normal">
+              · Ctrl+V 대기 중
+            </span>
+          )}
+        </span>
         <div className="flex gap-2">
           <Button type="button" size="sm" variant="outline" onClick={() => inputRef.current?.click()} disabled={disabled}>
             <Upload className="w-4 h-4 mr-1.5" />파일 선택
           </Button>
           {acceptPaste && (
-            <span className="inline-flex items-center text-xs text-muted-foreground gap-1 bg-muted px-2 py-1 rounded">
+            <span
+              className="inline-flex items-center text-xs text-muted-foreground gap-1 bg-muted px-2 py-1 rounded cursor-pointer hover:bg-muted/80"
+              title="이 영역에 붙여넣기 활성화"
+              onClick={() => setActiveDropzone(idRef.current)}
+            >
               <ClipboardPaste className="w-3.5 h-3.5" />
               Ctrl+V 로 캡쳐 붙여넣기
             </span>

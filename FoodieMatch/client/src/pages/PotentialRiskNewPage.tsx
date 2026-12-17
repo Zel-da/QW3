@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { SearchableSelect, type SearchableSelectOption } from '@/components/ui/SearchableSelect';
 import { useToast } from '@/hooks/use-toast';
 import { apiRequest } from '@/lib/queryClient';
 import { PhotoDropzone } from '@/components/PhotoDropzone';
@@ -115,15 +116,56 @@ export default function PotentialRiskNewPage() {
               <Textarea value={riskDescription} onChange={e => setRiskDescription(e.target.value)} rows={4} placeholder="구체적으로 작성" />
             </div>
             <div>
-              <Label>담당부서 *</Label>
-              <Select value={assignedTeamId} onValueChange={setAssignedTeamId}>
-                <SelectTrigger><SelectValue placeholder="담당부서 선택" /></SelectTrigger>
-                <SelectContent className="max-h-[320px]">
-                  {teams.filter(t => t.site === site).map(t => (
-                    <SelectItem key={t.id} value={String(t.id)}>{t.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Label>담당부서 * (이름으로 검색 가능)</Label>
+              {(() => {
+                // 최근 선택 5개를 localStorage에서 읽어 상단 pin
+                const RECENT_KEY = 'potential-risk-recent-teams';
+                let recentIds: number[] = [];
+                try {
+                  recentIds = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+                } catch {}
+
+                const siteTeams = teams.filter(t => t.site === site);
+                const recent = recentIds
+                  .map(id => siteTeams.find(t => t.id === id))
+                  .filter((t): t is { id: number; name: string; site: string } => !!t)
+                  .slice(0, 5);
+                const recentIdSet = new Set(recent.map(t => t.id));
+                const rest = siteTeams.filter(t => !recentIdSet.has(t.id));
+
+                const options: SearchableSelectOption[] = [
+                  ...recent.map(t => ({
+                    value: String(t.id),
+                    label: t.name,
+                    sublabel: '최근 선택',
+                    keywords: t.name,
+                  })),
+                  ...rest.map(t => ({
+                    value: String(t.id),
+                    label: t.name,
+                    keywords: t.name,
+                  })),
+                ];
+
+                return (
+                  <SearchableSelect
+                    options={options}
+                    value={assignedTeamId || null}
+                    onChange={(v) => {
+                      setAssignedTeamId(v || '');
+                      // 선택된 팀을 최근 목록 상단으로 (최대 5개 유지)
+                      if (v) {
+                        const next = [Number(v), ...recentIds.filter(id => id !== Number(v))].slice(0, 5);
+                        try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)); } catch {}
+                      }
+                    }}
+                    placeholder="담당부서 선택"
+                    searchPlaceholder="부서명 검색"
+                    emptyText="검색 결과가 없습니다"
+                    clearLabel="선택 안 함"
+                  />
+                );
+              })()}
             </div>
             <PhotoDropzone label="현장 사진" value={sitePhotos} onChange={setSitePhotos} />
 
