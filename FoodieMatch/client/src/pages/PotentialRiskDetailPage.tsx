@@ -43,6 +43,7 @@ export default function PotentialRiskDetailPage() {
   const [scheduledDate, setScheduledDate] = useState('');
   const [assigneeName, setAssigneeName] = useState('');
   const [isCompleted, setIsCompleted] = useState(false);
+  const [photoUploading, setPhotoUploading] = useState(false);  // 사진 업로드 중엔 저장 막기
   const [remarks, setRemarks] = useState('');
   const [improvementPhotos, setImprovementPhotos] = useState<string[]>([]);
 
@@ -92,7 +93,9 @@ export default function PotentialRiskDetailPage() {
   }, [risk]);
 
   const isSafetyTeam = user?.role === 'ADMIN' || user?.role === 'SAFETY_TEAM';
-  const isAssignedLeader = risk && user?.teamId === risk.assignedTeamId && (user.role === 'TEAM_LEADER' || user.role === 'EXECUTIVE_LEADER');
+  // 서버와 동일: 담당 팀의 팀장(leaderId) 또는 소속 팀장·임원팀장
+  const isAssignedLeader = !!risk && (risk.assignedTeam?.leaderId === user?.id
+    || (user?.teamId === risk.assignedTeamId && (user?.role === 'TEAM_LEADER' || user?.role === 'EXECUTIVE_LEADER')));
   const canReply = isSafetyTeam || isAssignedLeader;
 
   const saveMutation = useMutation({
@@ -108,6 +111,8 @@ export default function PotentialRiskDetailPage() {
       qc.invalidateQueries({ queryKey: ['potential-risk', id] });
       qc.invalidateQueries({ queryKey: ['potential-risks'] });
       qc.invalidateQueries({ queryKey: ['potential-risk-stats'] });
+      qc.invalidateQueries({ queryKey: ['potential-risks-stats-home'] });
+      qc.invalidateQueries({ queryKey: ['potential-risk-report'] });
       // 1초 후 목록 자동 복귀
       setTimeout(() => navigate('/potential-risks'), 1000);
     },
@@ -134,6 +139,9 @@ export default function PotentialRiskDetailPage() {
       setEditingSafety(false);
       qc.invalidateQueries({ queryKey: ['potential-risk', id] });
       qc.invalidateQueries({ queryKey: ['potential-risks'] });
+      qc.invalidateQueries({ queryKey: ['potential-risk-stats'] });
+      qc.invalidateQueries({ queryKey: ['potential-risks-stats-home'] });
+      qc.invalidateQueries({ queryKey: ['potential-risk-report'] });
     },
     onError: (err: any) => {
       toast({ title: '수정 실패', description: err.message, variant: 'destructive' });
@@ -159,6 +167,11 @@ export default function PotentialRiskDetailPage() {
     },
     onSuccess: () => {
       toast({ title: '삭제됨' });
+      qc.removeQueries({ queryKey: ['potential-risk', id] });
+      qc.invalidateQueries({ queryKey: ['potential-risks'] });
+      qc.invalidateQueries({ queryKey: ['potential-risk-stats'] });
+      qc.invalidateQueries({ queryKey: ['potential-risks-stats-home'] });
+      qc.invalidateQueries({ queryKey: ['potential-risk-report'] });
       navigate('/potential-risks');
     },
     onError: (err: any) => {
@@ -267,7 +280,7 @@ export default function PotentialRiskDetailPage() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
                     <Label>사이트 *</Label>
-                    <Select value={editSite} onValueChange={setEditSite}>
+                    <Select value={editSite} onValueChange={(v) => { setEditSite(v); setEditAssignedTeamId(''); }}>
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="아산">아산</SelectItem>
@@ -353,7 +366,7 @@ export default function PotentialRiskDetailPage() {
               <Label>조치결과 / 개선계획</Label>
               <Textarea value={actionResult} onChange={e => setActionResult(e.target.value)} rows={4} disabled={!canReply} />
             </div>
-            <PhotoDropzone label="개선 사진" value={improvementPhotos} onChange={setImprovementPhotos} disabled={!canReply} />
+            <PhotoDropzone label="개선 사진" value={improvementPhotos} onChange={setImprovementPhotos} disabled={!canReply} onUploadingChange={setPhotoUploading} />
             <div>
               <Label>비고</Label>
               <Textarea value={remarks} onChange={e => setRemarks(e.target.value)} rows={2} disabled={!canReply} />
@@ -371,7 +384,7 @@ export default function PotentialRiskDetailPage() {
             </div>
             {canReply && (
               <div className="pt-2 flex justify-end">
-                <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending || (isCompleted && improvementPhotos.length === 0 && !actionResult.trim())}>
+                <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending || photoUploading || (isCompleted && improvementPhotos.length === 0 && !actionResult.trim())}>
                   <Save className="w-4 h-4 mr-1.5" />
                   {saveMutation.isPending ? '저장 중...' : '회신 저장'}
                 </Button>

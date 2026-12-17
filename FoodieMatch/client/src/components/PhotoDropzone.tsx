@@ -15,6 +15,8 @@ interface Props {
   label?: string;
   disabled?: boolean;
   acceptPaste?: boolean;
+  /** 업로드 진행 중 여부 — 부모가 저장 버튼을 막을 때 사용 */
+  onUploadingChange?: (uploading: boolean) => void;
 }
 
 // 전역 "활성 PhotoDropzone" 추적 — 여러 Dropzone 동시 렌더 시
@@ -37,7 +39,10 @@ async function uploadFile(file: File): Promise<string> {
   return data.url;
 }
 
-export function PhotoDropzone({ value, onChange, label = '사진', disabled, acceptPaste = true }: Props) {
+export function PhotoDropzone({ value, onChange, label = '사진', disabled, acceptPaste = true, onUploadingChange }: Props) {
+  // 업로드가 끝난 시점의 최신 목록에 추가 (업로드 시작 시점 value를 쓰면 동시 업로드·삭제분이 사라짐)
+  const valueRef = useRef<string[]>(value);
+  valueRef.current = value;
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const idRef = useRef<symbol>(Symbol('PhotoDropzone'));
@@ -47,6 +52,8 @@ export function PhotoDropzone({ value, onChange, label = '사진', disabled, acc
   const [zoom, setZoom] = useState(1);        // 1 = 뷰포트 꽉, 2·3배로 더 확대 가능
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const { toast } = useToast();
+
+  useEffect(() => { onUploadingChange?.(uploading > 0); }, [uploading, onUploadingChange]);
 
   // 활성 Dropzone 변경 구독 — 자기가 활성일 때만 테두리 강조 + paste 수신
   useEffect(() => {
@@ -105,7 +112,11 @@ export function PhotoDropzone({ value, onChange, label = '사진', disabled, acc
         setUploading(n => n - 1);
       }
     }
-    if (uploaded.length) onChange([...value, ...uploaded]);
+    if (uploaded.length) {
+      const next = [...valueRef.current, ...uploaded];
+      valueRef.current = next;  // 같은 렌더 안에서 이어지는 업로드도 누적되도록
+      onChange(next);
+    }
   };
 
   const onPaste = async (e: ClipboardEvent) => {

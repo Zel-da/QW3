@@ -2,7 +2,7 @@
  * 잠재위험 발굴 — 신규 등록 (ADMIN/SAFETY_TEAM 전용)
  */
 import { useState } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useLocation, Link } from 'wouter';
 import { Header } from '@/components/header';
 import { useAuth } from '@/context/AuthContext';
@@ -42,6 +42,7 @@ export default function PotentialRiskNewPage() {
     },
   });
 
+  const qc = useQueryClient();
   const createMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest('POST', '/api/potential-risks', {
@@ -52,6 +53,10 @@ export default function PotentialRiskNewPage() {
     },
     onSuccess: (data) => {
       toast({ title: '등록 완료', description: '담당부서 팀장에게 알림이 발송되었습니다.' });
+      qc.invalidateQueries({ queryKey: ['potential-risks'] });
+      qc.invalidateQueries({ queryKey: ['potential-risk-stats'] });
+      qc.invalidateQueries({ queryKey: ['potential-risks-stats-home'] });
+      qc.invalidateQueries({ queryKey: ['potential-risk-report'] });
       navigate(`/potential-risks/${data.id}`);
     },
     onError: (err: any) => {

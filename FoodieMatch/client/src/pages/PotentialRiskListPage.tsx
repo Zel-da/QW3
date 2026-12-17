@@ -1,6 +1,7 @@
 /**
  * 잠재위험 발굴 — 목록 + 필터 + 현황 카드
  */
+import { toLocalYmd } from '@/lib/utils';
 import { useState, useMemo } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { Link } from 'wouter';
@@ -14,6 +15,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useToast } from '@/hooks/use-toast';
 import { apiRequest } from '@/lib/queryClient';
 import { AlertTriangle, Plus, Search, Bell, CheckCircle2, Clock, BarChart3 } from 'lucide-react';
+
+
+// 조치예정일이 "오늘(KST)보다 이전"일 때만 경과 — 예정일 당일은 경과 아님 (UTC 자정 저장이라 당일 09시부터 경과로 뜨던 문제)
+const isOverdueDate = (scheduled?: string | null) => !!scheduled && scheduled.slice(0, 10) < toLocalYmd(new Date());
 
 interface PotentialRisk {
   id: string;
@@ -84,7 +89,7 @@ export default function PotentialRiskListPage() {
       // 조치일정 경과 필터
       if (overdueOnly) {
         if (r.status === 'COMPLETED') return false;
-        if (!r.scheduledDate || new Date(r.scheduledDate) >= now) return false;
+        if (!isOverdueDate(r.scheduledDate)) return false;
       }
       if (!search) return true;
       const q = search.toLowerCase();
@@ -154,7 +159,7 @@ export default function PotentialRiskListPage() {
         {/* 현황 카드 */}
         {stats && (() => {
           const now = new Date();
-          const overdue = risks.filter(r => r.status !== 'COMPLETED' && r.scheduledDate && new Date(r.scheduledDate) < now).length;
+          const overdue = risks.filter(r => r.status !== 'COMPLETED' && isOverdueDate(r.scheduledDate)).length;
           return (
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
               <Card>
@@ -335,7 +340,7 @@ export default function PotentialRiskListPage() {
                           {(() => {
                             if (!r.scheduledDate) return <span className="text-muted-foreground">-</span>;
                             const dt = new Date(r.scheduledDate);
-                            const isOverdue = r.status !== 'COMPLETED' && dt < new Date();
+                            const isOverdue = r.status !== 'COMPLETED' && isOverdueDate(r.scheduledDate);
                             return (
                               <span className={isOverdue ? 'inline-flex items-center gap-1 text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded font-medium' : 'text-muted-foreground'}>
                                 {dt.toLocaleDateString('ko-KR')}

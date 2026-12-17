@@ -152,6 +152,8 @@ export default function RiskAssessmentDetailPage() {
     },
     onSuccess: () => {
       toast({ title: '삭제됨' });
+      qc.removeQueries({ queryKey: ['risk-assessment', id] });
+      qc.invalidateQueries({ queryKey: ['risk-assessments'] });
       navigate('/risk-assessments');
     },
     onError: (err: any) => {
@@ -273,19 +275,20 @@ function SubmitApproveBar({ ra, isApprover, canEdit, userName }: { ra: any; isAp
   const [sig, setSig] = useState('');       // base64 PNG
   const [sigDialogOpen, setSigDialogOpen] = useState(false);
   const [rejReason, setRejReason] = useState('');
+  const hasPendingAutoSave = useHasPendingAutoSave();  // 자동저장 대기 중엔 제출 막음 (최신 수정이 스냅샷에서 빠지지 않게)
   const submitMut = useMutation({
     mutationFn: async () => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/submit`, { authorSignature: sig || undefined })).json(),
-    onSuccess: () => { toast({ title: '제출 완료', description: '결재자 승인 대기' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); },
+    onSuccess: () => { toast({ title: '제출 완료', description: '결재자 승인 대기' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); qc.invalidateQueries({ queryKey: ['risk-assessments'] }); },
     onError: (e: any) => toast({ title: '제출 실패', description: e.message, variant: 'destructive' }),
   });
   const approveMut = useMutation({
     mutationFn: async () => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/approve`, { signature: sig || undefined })).json(),
-    onSuccess: () => { toast({ title: '승인 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); },
+    onSuccess: () => { toast({ title: '승인 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); qc.invalidateQueries({ queryKey: ['risk-assessments'] }); },
     onError: (e: any) => toast({ title: '승인 실패', description: e.message, variant: 'destructive' }),
   });
   const rejectMut = useMutation({
     mutationFn: async () => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/reject`, { reason: rejReason })).json(),
-    onSuccess: () => { toast({ title: '반려 처리' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); },
+    onSuccess: () => { toast({ title: '반려 처리' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); qc.invalidateQueries({ queryKey: ['risk-assessments'] }); },
     onError: (e: any) => toast({ title: '반려 실패', description: e.message, variant: 'destructive' }),
   });
 
@@ -309,7 +312,7 @@ function SubmitApproveBar({ ra, isApprover, canEdit, userName }: { ra: any; isAp
         )}
         <div className="flex gap-3 flex-wrap items-center">
           {SignatureBox}
-          <Button onClick={() => submitMut.mutate()} disabled={submitMut.isPending || !sig}>
+          <Button onClick={() => submitMut.mutate()} disabled={submitMut.isPending || !sig || hasPendingAutoSave} title={hasPendingAutoSave ? '자동 저장이 끝난 뒤 제출할 수 있습니다' : undefined}>
             <Send className="w-4 h-4 mr-1.5" />{submitMut.isPending ? '제출 중...' : '제출(결재 요청)'}
           </Button>
           {!sig && <span className="text-xs text-muted-foreground">※ 작성자 서명을 먼저 입력하세요</span>}
@@ -478,6 +481,24 @@ function PostImprovementBar({ ra, isApprover, userName }: { ra: any; isApprover:
 // ───────── 자동 저장 훅 ─────────
 // data(의존성)이 바뀔 때마다 디바운스로 save() 호출. 첫 렌더는 skip.
 type AutoSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+// 자동저장 대기·진행 중인 섹션 추적 — 제출 버튼이 미저장 내용을 두고 제출하지 않도록
+const pendingAutoSaves = new Set<symbol>();
+const pendingListeners = new Set<() => void>();
+function setAutoSavePending(id: symbol, pending: boolean) {
+  const had = pendingAutoSaves.has(id);
+  if (pending) pendingAutoSaves.add(id); else pendingAutoSaves.delete(id);
+  if (had !== pending) pendingListeners.forEach(fn => fn());
+}
+function useHasPendingAutoSave() {
+  const [, force] = useState(0);
+  useEffect(() => {
+    const fn = () => force(n => n + 1);
+    pendingListeners.add(fn);
+    return () => { pendingListeners.delete(fn); };
+  }, []);
+  return pendingAutoSaves.size > 0;
+}
+
 function useAutoSave(
   data: any,
   save: () => Promise<any>,
@@ -488,27 +509,47 @@ function useAutoSave(
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
   const firstRun = useRef(true);
   const inFlight = useRef(false);
+  const rerun = useRef(false);       // 저장 중에 또 바뀌면 끝난 뒤 한 번 더 저장
+  const pending = useRef(false);     // 디바운스 대기 중인 변경 존재
+  const idRef = useRef(Symbol('autosave'));
+  const saveRef = useRef(save);
+  saveRef.current = save;            // 항상 최신 상태로 저장
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+
+  const run = async () => {
+    if (inFlight.current) { rerun.current = true; return; }
+    inFlight.current = true;
+    pending.current = false;
+    setStatus('saving');
+    try {
+      await saveRef.current();
+      setStatus('saved');
+      setLastSavedAt(new Date());
+    } catch {
+      setStatus('error');
+    } finally {
+      inFlight.current = false;
+      if (rerun.current && enabledRef.current) { rerun.current = false; run(); }
+      else { rerun.current = false; setAutoSavePending(idRef.current, pending.current); }
+    }
+  };
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) { pending.current = false; setAutoSavePending(idRef.current, false); return; }
     if (firstRun.current) { firstRun.current = false; return; }
-    const timer = setTimeout(async () => {
-      if (inFlight.current) return;
-      inFlight.current = true;
-      setStatus('saving');
-      try {
-        await save();
-        setStatus('saved');
-        setLastSavedAt(new Date());
-      } catch {
-        setStatus('error');
-      } finally {
-        inFlight.current = false;
-      }
-    }, delay);
+    pending.current = true;
+    setAutoSavePending(idRef.current, true);
+    const timer = setTimeout(run, delay);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(data), enabled]);
+
+  // 탭 전환 등으로 언마운트될 때 대기 중인 변경은 즉시 저장 (2.5초 안에 이동하면 유실되던 문제)
+  useEffect(() => () => {
+    if (pending.current && enabledRef.current) saveRef.current().catch(() => {});
+    setAutoSavePending(idRef.current, false);
+  }, []);
 
   return { status, lastSavedAt };
 }
