@@ -3883,7 +3883,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Admin-only: Create notice
   app.post("/api/notices", requireAuth, requireRole('ADMIN'), async (req, res) => {
     try {
-      const { title, content, category, imageUrl, attachmentUrl, attachmentName, attachments, videoUrl, videoType } = req.body;
+      // Zod 검증 (M1)
+      const parsed = NoticeCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: '입력 검증 실패', errors: parsed.error.flatten().fieldErrors });
+      }
+      const { title, content, category, imageUrl, attachmentUrl, attachmentName, attachments, videoUrl, videoType } = parsed.data;
       console.log('📥 Received notice data:', {
         title,
         videoUrl,
@@ -3891,16 +3896,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         userId: req.session.user?.id,
         userRole: req.session.user?.role
       });
-
-      // 사용자 권한 확인
-      if (!req.session.user) {
-        return res.status(401).json({ message: "User not authenticated" });
-      }
-
-      // 필수 필드 검증
-      if (!title || !content) {
-        return res.status(400).json({ message: "Title and content are required" });
-      }
 
       const newNotice = await prisma.notice.create({
         data: {
@@ -6846,14 +6841,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
 
         if (signatures && signatures.length > 0) {
-          await tx.reportSignature.createMany({
-            data: signatures.map(s => ({
-              reportId: created.id,
-              userId: s.userId || null,
-              memberId: s.memberId || null,
-              signatureImage: s.signatureImage,
-            })),
+          // F2 조사: XOR 체크 — userId와 memberId 중 정확히 하나만 있어야 함.
+          // 이전엔 둘 다 null이거나 둘 다 채워진 "이상한 서명" 혼입 가능 (schema에 체크 제약 없음).
+          // 서명 이미지 없는 레코드도 거부.
+          const validSigs = signatures.filter(s => {
+            const hasUser = !!s.userId;
+            const hasMember = typeof s.memberId === 'number';
+            return hasUser !== hasMember && !!s.signatureImage;  // XOR
           });
+          if (validSigs.length > 0) {
+            await tx.reportSignature.createMany({
+              data: validSigs.map(s => ({
+                reportId: created.id,
+                userId: s.userId || null,
+                memberId: typeof s.memberId === 'number' ? s.memberId : null,
+                signatureImage: s.signatureImage,
+              })),
+            });
+          }
+          const skipped = signatures.length - validSigs.length;
+          if (skipped > 0) console.warn(`[TBM] 잘못된 서명 ${skipped}건 건너뜀 (userId·memberId XOR 위반 또는 이미지 없음)`);
         }
 
         return created;
