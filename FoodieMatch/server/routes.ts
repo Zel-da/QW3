@@ -3626,7 +3626,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 name: true,
                 username: true
               }
-            }
+            },
+            _count: { select: { noticeReads: true } },
           }
         });
 
@@ -3648,7 +3649,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
           isRead = !!readRecord;
         }
 
-        return res.json({ ...notice, isRead });
+        // 조회수 정보 포함
+        const totalRecipients = await prisma.user.count({
+          where: { status: 'ACTIVE', role: { not: 'PENDING' } },
+        });
+        return res.json({
+          ...notice,
+          isRead,
+          readCount: (notice as any)._count?.noticeReads ?? 0,
+          totalRecipients,
+        });
       }
 
       // Build where clause
@@ -3679,12 +3689,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
             author: {
               select: { id: true, name: true, role: true }
             },
-            attachments: true
+            attachments: true,
+            _count: { select: { noticeReads: true } },
           }
         });
 
+        // 전체 대상 사용자 수 (공지는 전사 대상)
+        const totalRecipients = await prisma.user.count({
+          where: { status: 'ACTIVE', role: { not: 'PENDING' } },
+        });
+
         // Add isRead status if user is logged in
-        let noticesWithReadStatus = notices;
+        let noticesWithReadStatus: any = notices.map(n => ({
+          ...n,
+          readCount: (n as any)._count?.noticeReads ?? 0,
+          totalRecipients,
+        }));
         if (userId) {
           const noticeIds = notices.map(n => n.id);
           const readRecords = await prisma.noticeRead.findMany({
@@ -3696,7 +3716,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           });
           const readIds = new Set(readRecords.map(r => r.noticeId));
 
-          noticesWithReadStatus = notices.map(notice => ({
+          noticesWithReadStatus = noticesWithReadStatus.map((notice: any) => ({
             ...notice,
             isRead: readIds.has(notice.id)
           }));
