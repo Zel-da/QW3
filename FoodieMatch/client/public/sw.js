@@ -7,9 +7,10 @@
  */
 
 // v2: /assets/ 우회 + Content-Type 검증으로 HTML 폴백이 JS/CSS 자리에 캐싱되는 오염 방지
-const CACHE_NAME = 'safety-platform-v2';
-const STATIC_CACHE = 'static-v2';
-const DYNAMIC_CACHE = 'dynamic-v2';
+// v3: /r2/ 비공개 파일 요청은 서비스워커가 가로채지 않음 (버전 변경으로 모든 브라우저에 새 SW·새 CSP 적용)
+const CACHE_NAME = 'safety-platform-v3';
+const STATIC_CACHE = 'static-v3';
+const DYNAMIC_CACHE = 'dynamic-v3';
 
 // 정적 자산 (앱 셸) - 항상 캐싱
 const STATIC_ASSETS = [
@@ -27,6 +28,8 @@ const API_PATTERNS = ['/api/'];
 // 브라우저 HTTP 캐시가 처리하며, 배포 중 SPA 폴백이 .js 자리에 HTML로 캐싱되는 오염을 원천 차단.
 const NO_CACHE_PATTERNS = [
   '/api/',
+  '/r2/',                       // 비공개 R2: 서명 URL 리다이렉트를 브라우저가 직접 처리 (SW 안에서 fetch하면 CSP에 막힘)
+  '.r2.cloudflarestorage.com',  // 서명 URL 자체도 캐시하지 않음 (5분 만료)
   '/assets/',
   'chrome-extension://',
   'sockjs-node',
