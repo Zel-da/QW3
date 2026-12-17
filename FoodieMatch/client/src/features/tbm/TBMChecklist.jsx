@@ -225,6 +225,22 @@ const TBMChecklist = ({ reportForEdit, onFinishEditing, date, site }) => {
     return hasActualData;
   }, [hasActualData, isViewMode, isDraftViewMode, isOtherTeamView]);
 
+  // 화면에 표시할 점검 항목 = 현재 활성 항목 + (기존 TBM 조회·수정 시) 그 TBM에 답변이 있는데 이후 비활성화된 항목
+  // 비활성 항목은 필수 검증에서 제외되고 "(삭제된 항목)"으로 표시
+  const displayItems = React.useMemo(() => {
+    const base = checklist?.templateItems || [];
+    const report = reportForEdit || existingReport;
+    const ids = new Set(base.map(it => it.id));
+    const extra = [];
+    for (const d of report?.reportDetails || []) {
+      if (d?.item && !ids.has(d.item.id)) {
+        ids.add(d.item.id);
+        extra.push({ ...d.item, __inactive: true });
+      }
+    }
+    return [...base, ...extra].sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
+  }, [checklist, reportForEdit, existingReport]);
+
   // 작성자 본인 또는 ADMIN만 수정 가능 여부 판별
   const canEditReport = React.useMemo(() => {
     if (user?.role === 'ADMIN') return true;
@@ -1066,6 +1082,8 @@ const TBMChecklist = ({ reportForEdit, onFinishEditing, date, site }) => {
         clearSaved();
         deleteHeavyDraft(autoSaveKey).catch(() => {});
         newReportId = response.data?.id;
+        // 제출 직후 다시 저장해도 중복 생성되지 않도록 수정 대상으로 기억
+        if (response.data?.id) setExistingReport(response.data);
       }
       setLastSubmittedReportId(newReportId);
 
@@ -1117,6 +1135,13 @@ const TBMChecklist = ({ reportForEdit, onFinishEditing, date, site }) => {
 
       const errorMessage = err.response?.data?.message || err.message || '제출 중 오류가 발생했습니다.';
       const responseUserTeamId = err.response?.data?.userTeamId;
+
+      // 같은 날 TBM이 이미 있음(409) → 입력 내용은 유지하고 다음 저장은 기존 TBM 수정으로
+      if (err.response?.status === 409 && err.response?.data?.existingReportId) {
+        setExistingReport({ id: err.response.data.existingReportId });
+        toast({ title: "이미 제출된 TBM이 있습니다", description: errorMessage });
+        return;
+      }
 
       // 팀 권한 오류 시 소속 팀으로 자동 전환
       if (responseUserTeamId) {
@@ -1568,8 +1593,7 @@ const TBMChecklist = ({ reportForEdit, onFinishEditing, date, site }) => {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {checklist.templateItems
-                  .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0))
+                {displayItems
                   .map((item, index, items) => {
                   const currentItemState = formState[item.id] || {};
 
@@ -1613,7 +1637,7 @@ const TBMChecklist = ({ reportForEdit, onFinishEditing, date, site }) => {
                           {item.category}
                         </TableCell>
                       )}
-                      <TableCell className="border-r border-gray-200">{item.description}</TableCell>
+                      <TableCell className="border-r border-gray-200">{item.description}{item.__inactive && <span className="ml-1 text-xs text-muted-foreground">(삭제된 항목)</span>}</TableCell>
                       <TableCell className="border-r border-gray-200">
                         <RadioGroup value={currentItemState.checkState || null} onValueChange={(value) => updateFormState(item.id, 'checkState', value)} className="flex justify-center gap-4" disabled={isViewMode || isDraftViewMode || isOtherTeamView}>
                           <div className="flex items-center space-x-2"><RadioGroupItem value="O" id={`r-${item.id}-o`} disabled={isViewMode || isDraftViewMode || isOtherTeamView} /><Label htmlFor={`r-${item.id}-o`}>O</Label></div>
@@ -1687,8 +1711,7 @@ const TBMChecklist = ({ reportForEdit, onFinishEditing, date, site }) => {
 
           {/* 모바일: 2줄 카드 레이아웃 */}
           <div className="md:hidden space-y-3">
-            {checklist.templateItems
-              .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0))
+            {displayItems
               .map((item, index, items) => {
               const currentItemState = formState[item.id] || {};
               const prevItem = index > 0 ? items[index - 1] : null;
@@ -1707,7 +1730,7 @@ const TBMChecklist = ({ reportForEdit, onFinishEditing, date, site }) => {
                   <div className={`border rounded-lg overflow-hidden ${showCategoryHeader ? 'rounded-t-none border-t-0' : ''}`}>
                     {/* 1줄: 점검항목 */}
                     <div className="px-3 py-2 border-b bg-muted/30">
-                      <span className="text-sm font-medium">{item.description}</span>
+                      <span className="text-sm font-medium">{item.description}{item.__inactive && <span className="ml-1 text-xs text-muted-foreground">(삭제된 항목)</span>}</span>
                     </div>
 
                     {/* 2줄: O △ X | 사진/내용 */}

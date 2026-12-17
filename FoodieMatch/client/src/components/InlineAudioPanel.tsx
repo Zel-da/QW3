@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { useRecording, formatTime as formatRecordingTime } from '@/context/RecordingContext';
 import { useToast } from '@/hooks/use-toast';
+import { toLocalYmd } from '@/lib/utils';
 
 export interface AudioRecordingData {
   url: string;
@@ -266,7 +267,7 @@ export function InlineAudioPanel({
     setState('uploading');
     try {
       const formData = new FormData();
-      const fileName = `TBM_녹음_${new Date().toISOString().slice(0, 10)}.webm`;
+      const fileName = `TBM_녹음_${toLocalYmd(new Date())}.webm`;
       formData.append('file', audioBlob, fileName);
       const response = await fetch('/api/upload', { method: 'POST', body: formData, credentials: 'include' });
       if (!response.ok) throw new Error('업로드 실패');
@@ -679,7 +680,7 @@ export function InlineAudioPanel({
             {audioUrl && (
               <Button
                 onClick={async () => {
-                  const filename = existingAudio?.name || `TBM_녹음_${new Date().toISOString().slice(0, 10)}.webm`;
+                  const filename = existingAudio?.name || `TBM_녹음_${toLocalYmd(new Date())}.webm`;
                   setIsDownloading(true);
                   try {
                     await downloadFile(audioUrl, filename);

@@ -11,6 +11,7 @@ import {
 import { useLocation } from 'wouter';
 import { LucideIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { toLocalYmd } from '@/lib/utils';
 
 interface MenuItem {
   title: string;
@@ -172,7 +173,7 @@ export default function AdminDashboardPage() {
   });
 
   // TBM 일일 통계 (오늘 날짜)
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = toLocalYmd(new Date());
   const { data: tbmDaily } = useQuery<{
     전체: { submitted: number; required: number };
     아산: { submitted: number; required: number };

@@ -7,6 +7,7 @@ import { useToast } from '@/hooks/use-toast';
 import { Database, Download, Trash2, AlertTriangle, HardDrive, FileText, Mail, Users, ClipboardCheck, Shield } from 'lucide-react';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
 import { apiRequest } from '@/lib/queryClient';
+import { toLocalYmd } from '@/lib/utils';
 
 interface DbStats {
   current: {
@@ -63,7 +64,7 @@ export default function DbManagementPage() {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `backup_${new Date().toISOString().split('T')[0]}.json`;
+      a.download = `backup_${toLocalYmd(new Date())}.json`;
       document.body.appendChild(a);
       a.click();
       window.URL.revokeObjectURL(url);

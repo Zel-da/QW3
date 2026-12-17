@@ -382,6 +382,8 @@ export default function ApprovalPage() {
       queryClient.invalidateQueries({ queryKey: ['approvalRequest', approvalId] });
       queryClient.invalidateQueries({ queryKey: ['sentApprovals'] });
       queryClient.invalidateQueries({ queryKey: ['receivedApprovals'] });
+      queryClient.invalidateQueries({ queryKey: ['approvals-pending-home'] });
+      queryClient.invalidateQueries({ queryKey: ['monthlyReport'] });
       queryClient.invalidateQueries({ queryKey: ['monthly-approval-status'] });
       toast({
         title: "결재 완료",
@@ -418,6 +420,8 @@ export default function ApprovalPage() {
       queryClient.invalidateQueries({ queryKey: ['approvalRequest', approvalId] });
       queryClient.invalidateQueries({ queryKey: ['sentApprovals'] });
       queryClient.invalidateQueries({ queryKey: ['receivedApprovals'] });
+      queryClient.invalidateQueries({ queryKey: ['approvals-pending-home'] });
+      queryClient.invalidateQueries({ queryKey: ['monthlyReport'] });
       queryClient.invalidateQueries({ queryKey: ['monthly-approval-status'] });
       toast({
         title: "반려 완료",

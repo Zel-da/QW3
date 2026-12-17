@@ -69,3 +69,7 @@ export function sortTeams<T extends { name: string; site?: string | null }>(
     return a.name.localeCompare(b.name, 'ko');
   });
 }
+/** 로컬(KST) 기준 YYYY-MM-DD — toISOString()은 UTC라 오전 9시 이전엔 전날이 됨 */
+export function toLocalYmd(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}

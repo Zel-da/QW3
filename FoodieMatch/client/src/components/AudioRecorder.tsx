@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { toLocalYmd } from '@/lib/utils';
 
 export interface AudioRecordingData {
   url: string;
@@ -241,7 +242,7 @@ export function AudioRecorder({
 
     try {
       const formData = new FormData();
-      const fileName = `TBM_녹음_${new Date().toISOString().slice(0, 10)}.webm`;
+      const fileName = `TBM_녹음_${toLocalYmd(new Date())}.webm`;
       formData.append('file', audioBlob, fileName);
 
       const response = await fetch('/api/upload', {

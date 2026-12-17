@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Pagination, PaginationContent, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious } from '../../components/ui/pagination';
 import { ArrowUpDown } from 'lucide-react';
 import { stripSiteSuffix, sortTeams } from '../../lib/utils';
+import { toLocalYmd } from '@/lib/utils';
 
 // Helper function to check if a date is a weekend
 function isWeekend(year, month, day) {
@@ -26,8 +27,8 @@ const ReportListView = ({ onSelectReport, onBack, site }) => {
             try {
                 const parsed = JSON.parse(savedFilters);
                 return {
-                    startDate: parsed.startDate || new Date(new Date().setDate(new Date().getDate() - 7)).toISOString().slice(0, 10),
-                    endDate: parsed.endDate || new Date().toISOString().slice(0, 10),
+                    startDate: parsed.startDate || toLocalYmd(new Date(new Date().setDate(new Date().getDate() - 7))),
+                    endDate: parsed.endDate || toLocalYmd(new Date()),
                     teamId: parsed.teamId || '',
                     site: site,
                 };
@@ -36,8 +37,8 @@ const ReportListView = ({ onSelectReport, onBack, site }) => {
             }
         }
         return {
-            startDate: new Date(new Date().setDate(new Date().getDate() - 7)).toISOString().slice(0, 10),
-            endDate: new Date().toISOString().slice(0, 10),
+            startDate: toLocalYmd(new Date(new Date().setDate(new Date().getDate() - 7))),
+            endDate: toLocalYmd(new Date()),
             teamId: '',
             site: site,
         };

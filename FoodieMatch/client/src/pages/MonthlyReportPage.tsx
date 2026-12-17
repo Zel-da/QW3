@@ -431,6 +431,9 @@ export default function MonthlyReportPage() {
         description: '결재 요청이 성공적으로 제출되었습니다. 결재자에게 알림이 발송되었습니다.'
       });
       queryClient.invalidateQueries({ queryKey: ['attendance-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['monthlyReport'] });
+      queryClient.invalidateQueries({ queryKey: ['monthly-approval-status'] });
+      queryClient.invalidateQueries({ queryKey: ['sentApprovals'] });
       setShowApprovalDialog(false);
       setExecutiveName('');
       setExecutiveSignature('');
@@ -1276,7 +1279,7 @@ export default function MonthlyReportPage() {
         </Card>
 
         {/* 관리감독자 서명란 */}
-        {report?.monthlyApproval?.approvalRequests?.[0] && (
+        {report?.monthlyApproval?.approvalRequest && (
           <Card className="mt-6">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
@@ -1286,7 +1289,7 @@ export default function MonthlyReportPage() {
             </CardHeader>
             <CardContent>
               {(() => {
-                const approvalRequest = report.monthlyApproval.approvalRequests[0];
+                const approvalRequest = report.monthlyApproval.approvalRequest;
                 const isApproved = approvalRequest.status === 'APPROVED';
                 const isPending = approvalRequest.status === 'PENDING';
                 const isRejected = approvalRequest.status === 'REJECTED';

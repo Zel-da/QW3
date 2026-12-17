@@ -17,6 +17,7 @@ import { useToast } from '@/hooks/use-toast';
 import { apiRequest } from '@/lib/queryClient';
 import { PhotoDropzone } from '@/components/PhotoDropzone';
 import { ArrowLeft, Save } from 'lucide-react';
+import { toLocalYmd } from '@/lib/utils';
 
 export default function PotentialRiskNewPage() {
   const { user } = useAuth();
@@ -25,7 +26,7 @@ export default function PotentialRiskNewPage() {
   const canCreate = user?.role === 'ADMIN' || user?.role === 'SAFETY_TEAM';
 
   const [site, setSite] = useState<string>(user?.site || '아산');
-  const [discoveredAt, setDiscoveredAt] = useState(() => new Date().toISOString().slice(0, 10));
+  const [discoveredAt, setDiscoveredAt] = useState(() => toLocalYmd(new Date()));
   const [location, setLocation] = useState('');
   const [discoveredBy, setDiscoveredBy] = useState('');
   const [riskDescription, setRiskDescription] = useState('');

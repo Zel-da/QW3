@@ -2559,6 +2559,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "팀을 찾을 수 없습니다" });
       }
 
+      // 요청 권한: ADMIN, 해당 팀 팀장, 해당 팀 소속, 같은 현장의 임원팀장
+      const reqUser = req.session.user!;
+      const userSites = [reqUser.site, ...String((reqUser as any).sites || '').split(',')].map(x => (x || '').trim()).filter(Boolean);
+      const canRequest = reqUser.role === 'ADMIN'
+        || team.leaderId === reqUser.id
+        || reqUser.teamId === team.id
+        || (reqUser.role === 'EXECUTIVE_LEADER' && !!team.site && userSites.includes(team.site));
+      if (!canRequest) {
+        return res.status(403).json({ message: "다른 팀의 월별 보고서는 결재 요청할 수 없습니다." });
+      }
+
       if (!team.approverId) {
         return res.status(400).json({
           message: "결재자가 설정되지 않았습니다. 팀 관리에서 결재자를 먼저 설정해주세요."
@@ -2601,9 +2612,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         // 회수(WITHDRAWN) 또는 반려(REJECTED)된 결재는 삭제 후 재요청 허용
         if (existingStatus === 'WITHDRAWN' || existingStatus === 'REJECTED') {
-          await prisma.approvalRequest.delete({
-            where: { id: monthlyApproval.approvalRequest.id }
-          });
+          // 삭제는 아래 트랜잭션에서 새 요청 생성과 함께 처리
         } else if (existingStatus === 'APPROVED') {
           return res.status(400).json({
             message: "이미 승인된 결재입니다. 재요청이 필요하지 않습니다.",
@@ -2618,13 +2627,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      // 4. ApprovalRequest 생성 + MonthlyApproval 상태 동기화 (이전엔 요청 중에도 DRAFT로 남아 상태 불일치)
-      await prisma.monthlyApproval.update({ where: { id: monthlyApproval.id }, data: { status: 'PENDING' } });
-      const approvalRequest = await prisma.approvalRequest.create({
+      // 4. (이전 회수/반려 요청 삭제) + MonthlyApproval PENDING + ApprovalRequest 생성을 한 트랜잭션으로
+      const oldRequestId = monthlyApproval.approvalRequest?.id;
+      const maId = monthlyApproval.id;
+      const approvalRequest = await prisma.$transaction(async (tx) => {
+        if (oldRequestId) await tx.approvalRequest.delete({ where: { id: oldRequestId } });
+        await tx.monthlyApproval.update({ where: { id: maId }, data: { status: 'PENDING' } });
+        return tx.approvalRequest.create({
         data: {
-          reportId: monthlyApproval.id,
+          reportId: maId,
           requesterId,
-          approverId: team.approverId,
+          approverId: team.approverId!,
           status: 'PENDING',
           requesterSignature: requesterSignature || null
         },
@@ -2637,6 +2650,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             }
           }
         }
+        });
       });
 
       console.log(`[Monthly Approval Request] Created approval request: ${approvalRequest.id}`);
@@ -2667,6 +2681,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.status(201).json(approvalRequest);
     } catch (error) {
+      if ((error as any)?.code === 'P2002') {
+        return res.status(409).json({ message: "이미 결재 요청이 접수되었습니다. 새로고침 후 확인하세요." });
+      }
       console.error("[Monthly Approval Request] ERROR:", error);
       res.status(500).json({ message: "결재 요청 생성에 실패했습니다" });
     }
@@ -2706,7 +2723,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const ar = approval?.approvalRequest;
         let status = '미제출';
         if (ar) {
-          status = ar.status === 'APPROVED' ? '승인완료' : ar.status === 'REJECTED' ? '반려' : '대기중';
+          status = ar.status === 'APPROVED' ? '승인완료' : ar.status === 'REJECTED' ? '반려' : ar.status === 'PENDING' ? '대기중' : '미제출';  // WITHDRAWN = 회수 → 미제출
         }
 
         return {
@@ -2961,7 +2978,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "결재 요청을 찾을 수 없습니다" });
       }
 
-      if (approval.requesterId !== userId) {
+      if (approval.requesterId !== userId && req.session.user!.role !== 'ADMIN') {
         return res.status(403).json({ message: "본인이 요청한 결재만 회수할 수 있습니다" });
       }
 
@@ -2970,8 +2987,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // ApprovalRequest 상태를 WITHDRAWN으로 변경하고, MonthlyApproval 상태를 DRAFT로 되돌림
-      const [updated] = await prisma.$transaction([
-        prisma.approvalRequest.update({
+      // PENDING일 때만 선점 — 동시에 승인되면 409 (승인된 결재가 회수로 덮이는 것 방지)
+      const [updated] = await prisma.$transaction(async (tx) => {
+        const claimed = await tx.approvalRequest.updateMany({ where: { id, status: 'PENDING' }, data: { status: 'WITHDRAWN' } });
+        if (claimed.count === 0) throw Object.assign(new Error('ALREADY_PROCESSED'), { code: 'ALREADY_PROCESSED' });
+        const ar = await tx.approvalRequest.update({
           where: { id },
           data: {
             status: 'WITHDRAWN',
@@ -2984,12 +3004,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
               include: { team: true }
             }
           }
-        }),
-        prisma.monthlyApproval.update({
+        });
+        await tx.monthlyApproval.update({
           where: { id: approval.reportId },
           data: { status: 'DRAFT' }
-        })
-      ]);
+        });
+        return [ar];
+      });
 
       // 승인자에게 회수 알림 이메일 발송
       if (updated.approver?.email) {
@@ -3010,6 +3031,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(updated);
     } catch (error) {
+      if ((error as any)?.code === 'ALREADY_PROCESSED') {
+        return res.status(409).json({ message: "이미 처리된 결재라 회수할 수 없습니다. 새로고침 후 확인하세요." });
+      }
       console.error("Failed to withdraw approval:", error);
       res.status(500).json({ message: "결재 회수에 실패했습니다" });
     }
@@ -3158,21 +3182,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "site, year, month are required" });
       }
 
-      // 결재자 조회: approverName으로 사용자 검색 (DB 설정에서 기본값)
-      let searchName = approverName;
-      if (!searchName) {
-        const setting = await prisma.appSetting.findUnique({ where: { key: 'approval_approver' } });
-        searchName = setting?.value || '정상배';
-      }
-      const approverUser = await prisma.user.findFirst({
-        where: { name: searchName }
+      // 결재자: 관리자 설정(approval_approver)에서만 결정 — 요청 본문의 approverName은 무시
+      // (요청자가 자기 이름을 보내 스스로 결재하는 것 방지)
+      const setting = await prisma.appSetting.findUnique({ where: { key: 'approval_approver' } });
+      const searchName = setting?.value || '정상배';
+      const approverCandidates = await prisma.user.findMany({
+        where: { name: searchName, status: 'ACTIVE' } as any,
+        select: { id: true },
       });
-
-      if (!approverUser) {
-        return res.status(400).json({ message: `결재자(${searchName})를 찾을 수 없습니다` });
+      if (approverCandidates.length === 0) {
+        return res.status(400).json({ message: `결재자(${searchName})를 찾을 수 없습니다. 결재 설정을 확인하세요.` });
       }
-
-      const approverId = approverUser.id;
+      if (approverCandidates.length > 1) {
+        return res.status(400).json({ message: `결재자 이름(${searchName})이 여러 명과 일치합니다. 결재 설정에서 구분 가능한 이름으로 지정하세요.` });
+      }
+      const approverId = approverCandidates[0].id;
+      if (approverId === requesterId) {
+        return res.status(400).json({ message: "본인이 결재자인 보고서는 직접 결재 요청할 수 없습니다." });
+      }
 
       // 기존 결재 확인
       const existing = await prisma.educationApproval.findUnique({
@@ -3241,6 +3268,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.status(201).json(approval);
     } catch (error) {
+      if ((error as any)?.code === 'P2002') {
+        return res.status(409).json({ message: "이미 결재 요청이 접수되었습니다. 새로고침 후 확인하세요." });
+      }
       console.error("Failed to create education approval request:", error);
       res.status(500).json({ message: "교육 결재 요청 생성에 실패했습니다" });
     }
@@ -3260,6 +3290,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (!approval) {
         return res.status(404).json({ message: "교육 결재 요청을 찾을 수 없습니다" });
+      }
+      // 요청자·결재자·ADMIN·SAFETY_TEAM만 열람 (서명 이미지 포함)
+      const viewer = req.session.user!;
+      if (!['ADMIN', 'SAFETY_TEAM'].includes(viewer.role) && approval.requesterId !== viewer.id && approval.approverId !== viewer.id) {
+        return res.status(403).json({ message: "결재 당사자만 열람할 수 있습니다." });
       }
 
       res.json(approval);
@@ -3289,6 +3324,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "이미 처리된 결재입니다" });
       }
 
+      // PENDING일 때만 선점 (동시 승인·반려·회수 경쟁 방지)
+      const claimed = await prisma.educationApproval.updateMany({ where: { id, status: 'PENDING' }, data: { status: 'APPROVED' } });
+      if (claimed.count === 0) {
+        return res.status(409).json({ message: "이미 처리된 결재입니다. 새로고침 후 확인하세요." });
+      }
       const updated = await prisma.educationApproval.update({
         where: { id },
         data: {
@@ -3346,6 +3386,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "이미 처리된 결재입니다" });
       }
 
+      // PENDING일 때만 선점 (동시 승인·반려·회수 경쟁 방지)
+      const claimed = await prisma.educationApproval.updateMany({ where: { id, status: 'PENDING' }, data: { status: 'REJECTED' } });
+      if (claimed.count === 0) {
+        return res.status(409).json({ message: "이미 처리된 결재입니다. 새로고침 후 확인하세요." });
+      }
       const updated = await prisma.educationApproval.update({
         where: { id },
         data: {
@@ -3407,6 +3452,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "대기 중인 결재만 회수할 수 있습니다" });
       }
 
+      // PENDING일 때만 선점 (동시 승인·반려·회수 경쟁 방지)
+      const claimed = await prisma.educationApproval.updateMany({ where: { id, status: 'PENDING' }, data: { status: 'WITHDRAWN' } });
+      if (claimed.count === 0) {
+        return res.status(409).json({ message: "이미 처리된 결재입니다. 새로고침 후 확인하세요." });
+      }
       const updated = await prisma.educationApproval.update({
         where: { id },
         data: {
@@ -4412,7 +4462,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const checklistTemplate = await prisma.checklistTemplate.findFirst({
         where: { teamId: teamIdNum },
-        include: { templateItems: { orderBy: { displayOrder: 'asc' } } }
+        include: { templateItems: { where: { OR: [{ isActive: true }, { reportDetails: { some: { report: { reportDate: { gte: new Date(yearNum, monthNum - 1, 1), lte: new Date(yearNum, monthNum, 0, 23, 59, 59, 999) } } } } }] }, orderBy: { displayOrder: 'asc' } } }
       });
 
       // MonthlyApproval과 ApprovalRequest 조회
@@ -4663,7 +4713,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }),
         prisma.checklistTemplate.findFirst({
           where: { teamId: teamIdNum },
-          include: { templateItems: { orderBy: { displayOrder: 'asc' } } }
+          include: { templateItems: { where: { OR: [{ isActive: true }, { reportDetails: { some: { report: { reportDate: { gte: startDate, lte: endDate } } } } }] }, orderBy: { displayOrder: 'asc' } } }
         }),
         prisma.user.findMany({ where: { teamId: teamIdNum } }),
         // 시점별 필터를 위해 팀 전체 팀원 조회 (isActive 상관 없이) — 아래서 filterMembersForMonth로 필터
@@ -5303,7 +5353,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             prisma.checklistTemplate.findFirst({
               where: { teamId: team.id },
               include: {
-                templateItems: { orderBy: { displayOrder: 'asc' } }
+                templateItems: { where: { OR: [{ isActive: true }, { reportDetails: { some: { report: { reportDate: { gte: startDate, lte: endDate } } } } }] }, orderBy: { displayOrder: 'asc' } }
               }
             }),
             prisma.user.findMany({ where: { teamId: team.id } }),
@@ -6902,6 +6952,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const validItemIds = new Set(validTemplateItems.map(item => item.id));
       console.log(`Found ${validItemIds.size} valid template items for team ${teamId}`);
 
+      // 같은 팀·같은 날(KST)·같은 근무조 TBM 중복 생성 방지 — 이미 있으면 409 + 기존 id (클라이언트는 수정으로 전환)
+      {
+        const d = new Date(reportDate as any);
+        const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+        const dayEnd = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
+        const dup = await prisma.dailyReport.findFirst({
+          where: { teamId, reportDate: { gte: dayStart, lte: dayEnd }, shift: shift ?? null },
+          select: { id: true },
+        });
+        if (dup) {
+          return res.status(409).json({
+            message: "이 팀은 해당 날짜에 이미 TBM이 제출되어 있습니다. 기존 TBM을 수정하는 방식으로 저장됩니다 — 다시 저장을 눌러주세요.",
+            existingReportId: dup.id,
+          });
+        }
+      }
+
       // TBM 생성은 세 단계가 원자적이어야 함 (DailyReport → ReportDetail → ReportSignature)
       // 이전엔 각각 분리되어 중간 실패 시 부분 데이터 남고 클라이언트엔 201 반환되는 문제 있었음
       const newReport = await prisma.$transaction(async (tx) => {
@@ -7067,9 +7134,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // 트랜잭션으로 모든 작업 수행 (실패 시 롤백)
       const finalReport = await prisma.$transaction(async (tx) => {
-        // 기존 데이터 삭제
-        await tx.reportDetail.deleteMany({ where: { reportId: parsedReportId } });
-        await tx.reportSignature.deleteMany({ where: { reportId: parsedReportId } });
+        // 기존 데이터 삭제 — 요청에 포함된 섹션만 교체 (partial 요청이 결과·서명을 통째로 지우는 것 방지)
+        if (results !== undefined) await tx.reportDetail.deleteMany({ where: { reportId: parsedReportId } });
+        if (signatures !== undefined) await tx.reportSignature.deleteMany({ where: { reportId: parsedReportId } });
 
         // 리포트 업데이트
         await tx.dailyReport.update({
@@ -7093,7 +7160,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 checkState: r.checkState,
                 actionDescription: r.actionDescription,
                 actionTaken: r.actionTaken,
-                authorId: r.authorId,
+                // 수정해도 원 작성자 유지 (관리자 수정 시 작성자가 바뀌어 본인이 이후 수정 못 하던 문제)
+                authorId: originalAuthorId || r.authorId,
                 attachments: hasAttachments && r.attachments ? {
                   create: r.attachments!.map((att: any) => ({
                     url: att.url,
@@ -7224,6 +7292,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (currentUser.role !== 'ADMIN' && originalAuthorId && originalAuthorId !== currentUser.id) {
         return res.status(403).json({ message: "본인이 작성한 TBM만 삭제할 수 있습니다." });
       }
+      // 팀 검증 (수정과 동일): 작성자 정보가 없는 TBM도 다른 팀 사용자가 지우지 못하게
+      if (currentUser.role !== 'ADMIN' && currentUser.role !== 'SAFETY_TEAM') {
+        const team = await prisma.team.findUnique({ where: { id: existingReport.teamId }, select: { leaderId: true } });
+        if (currentUser.teamId !== existingReport.teamId && team?.leaderId !== currentUser.id) {
+          return res.status(403).json({ message: "해당 팀의 TBM만 삭제할 수 있습니다." });
+        }
+      }
 
       await prisma.dailyReport.delete({ where: { id: parsedId } });
       res.status(204).send();
@@ -7271,10 +7346,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // 대상 팀에 같은 날짜의 TBM이 이미 있는지 확인
+      // 같은 날(KST) 기준 비교 — 생성(09:00)·수정(12:00) 저장 시각이 달라 정확히 같은 시각 비교는 중복을 놓침
+      const od = new Date(originalReport.reportDate);
       const existingReport = await prisma.dailyReport.findFirst({
         where: {
           teamId: parseInt(targetTeamId),
-          reportDate: originalReport.reportDate
+          reportDate: {
+            gte: new Date(od.getFullYear(), od.getMonth(), od.getDate(), 0, 0, 0, 0),
+            lte: new Date(od.getFullYear(), od.getMonth(), od.getDate(), 23, 59, 59, 999),
+          },
+          shift: originalReport.shift ?? null,
         }
       });
 
@@ -7290,7 +7371,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         where: {
           template: { teamId: parseInt(targetTeamId) }
         },
-        select: { id: true, category: true, description: true }
+        select: { id: true, category: true, description: true, isActive: true },
+        orderBy: { isActive: 'desc' },  // 같은 내용이면 활성 항목 우선 매칭
       });
 
       // 원본 팀의 템플릿 아이템과 대상 팀의 템플릿 아이템 매핑 (category + description 기준)
@@ -7309,14 +7391,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         itemIdMapping[origItem.id] = matchingItem ? matchingItem.id : null;
       }
 
-      // 새 TBM 생성
-      const newReport = await prisma.dailyReport.create({
+      // 새 TBM 생성 + 상세·첨부 복사를 한 트랜잭션으로 (중간 실패 시 반쪽 복사본 남지 않게)
+      const newReport = await prisma.$transaction(async (tx) => {
+      const newReport = await tx.dailyReport.create({
         data: {
           teamId: parseInt(targetTeamId),
           reportDate: originalReport.reportDate,
           managerName: originalReport.managerName,
           remarks: originalReport.remarks,
-          site: targetTeam.site
+          site: targetTeam.site,
+          shift: originalReport.shift,
         }
       });
 
@@ -7328,7 +7412,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           continue;
         }
 
-        const newDetail = await prisma.reportDetail.create({
+        const newDetail = await tx.reportDetail.create({
           data: {
             reportId: newReport.id,
             itemId: mappedItemId,
@@ -7342,7 +7426,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         // 첨부파일 복사
         if (detail.attachments && detail.attachments.length > 0) {
-          await prisma.attachment.createMany({
+          await tx.attachment.createMany({
             data: detail.attachments.map(att => ({
               url: att.url,
               name: att.name,
@@ -7355,6 +7439,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           });
         }
       }
+      return newReport;
+      }, { timeout: 30000 });
 
       // AbsenceRecord는 팀원(memberId)이 다르므로 복사하지 않음
       // (같은 팀 이름이라도 다른 사이트의 팀원은 다른 사람일 수 있음)
@@ -8154,7 +8240,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.put('/api/checklist-templates/:templateId', requireAuth, async (req, res) => {
+  app.put('/api/checklist-templates/:templateId', requireAuth, requireRole('ADMIN', 'SAFETY_TEAM'), async (req, res) => {
     try {
       const { templateId } = req.params;
       const { items } = req.body;
@@ -8169,6 +8255,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: 'Items must be an array' });
       }
 
+      // 이 템플릿 소속 항목 id만 수정 허용 (다른 팀 항목 id를 보내 끌어오는 것 방지)
+      const ownItemIds = new Set(
+        (await prisma.templateItem.findMany({ where: { templateId: parsedTemplateId }, select: { id: true } })).map(x => x.id)
+      );
       const updatePromises = items.map((item: any, index: number) => {
         const itemData = {
           templateId: parsedTemplateId,
@@ -8181,10 +8271,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         // 숫자 id만 update (기존 항목). 임시 문자열 id(`temp-xxx`)나 미부여면 create.
         const numericId = typeof item.id === 'number' ? item.id : parseInt(item.id);
-        if (numericId && !isNaN(numericId)) {
+        if (numericId && !isNaN(numericId) && ownItemIds.has(numericId)) {
           return prisma.templateItem.update({
             where: { id: numericId },
-            data: itemData,
+            data: { ...itemData, isActive: true },
           });
         } else {
           return prisma.templateItem.create({ data: itemData });

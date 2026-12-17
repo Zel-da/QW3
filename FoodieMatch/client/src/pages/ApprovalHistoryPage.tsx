@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation } from 'wouter';
 import axios from 'axios';
 import { Header } from '@/components/header';
@@ -43,6 +43,7 @@ const getStatusBadge = (status: string) => {
 };
 
 export default function ApprovalHistoryPage() {
+  const queryClient = useQueryClient();
   const [, setLocation] = useLocation();
   const [sentStatus, setSentStatus] = useState<string>('ALL');
   const [receivedStatus, setReceivedStatus] = useState<string>('ALL');
@@ -70,6 +71,10 @@ export default function ApprovalHistoryPage() {
         description: '결재 요청이 회수되었습니다.',
       });
       refetchSent();
+      queryClient.invalidateQueries({ queryKey: ['monthlyReport'] });
+      queryClient.invalidateQueries({ queryKey: ['monthly-approval-status'] });
+      queryClient.invalidateQueries({ queryKey: ['receivedApprovals'] });
+      queryClient.invalidateQueries({ queryKey: ['approvals-pending-home'] });
     } catch (error: any) {
       toast({
         title: '결재 회수 실패',
