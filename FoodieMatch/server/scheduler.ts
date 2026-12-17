@@ -607,6 +607,69 @@ export function scheduleConditionalEmailCheck() {
 }
 
 /**
+ * C3. 매월 5일 오전 9시: 지난달 결재 미제출 팀장에게 알림
+ * — TBM(DailyReport) 1건 이상 있는데 MonthlyApproval이 없거나 DRAFT 상태인 팀의 팀장에게 메일
+ */
+export function scheduleApprovalSubmissionReminder() {
+  cron.schedule('0 9 5 * *', async () => {
+    await runWithDuplicateProtection('ApprovalSubmissionReminder', async () => {
+      console.log('📧 지난달 결재 미제출 알림 시작...');
+      const now = new Date();
+      // 지난달 연·월 계산 (1월에 실행되면 작년 12월)
+      const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const year = prev.getFullYear();
+      const month = prev.getMonth() + 1;
+
+      // 지난달 TBM이 있는 팀 조회
+      const startOfMonth = new Date(year, month - 1, 1);
+      const endOfMonth = new Date(year, month, 1);
+      const activeTeams = await prisma.team.findMany({
+        where: {
+          isActive: true,
+          leader: { email: { not: null }, status: { not: 'SUSPENDED' } },
+        },
+        include: { leader: true },
+      });
+
+      let sent = 0;
+      for (const team of activeTeams) {
+        if (!team.leader?.email) continue;
+        const tbmCount = await prisma.dailyReport.count({
+          where: { teamId: team.id, reportDate: { gte: startOfMonth, lt: endOfMonth } },
+        });
+        if (tbmCount === 0) continue;  // TBM 없으면 건너뜀
+
+        const approval = await prisma.monthlyApproval.findUnique({
+          where: { teamId_year_month: { teamId: team.id, year, month } },
+          include: { approvalRequest: true },
+        });
+        const needsReminder = !approval
+          || !approval.approvalRequest
+          || approval.approvalRequest.status === 'DRAFT'
+          || approval.approvalRequest.status === 'WITHDRAWN'
+          || approval.approvalRequest.status === 'REJECTED';
+        if (!needsReminder) continue;
+
+        try {
+          await sendEmailByType('APPROVAL_SUBMISSION_REMINDER', team.leader.email, team.leader.id, {
+            leaderName: team.leader.name || team.leader.username,
+            teamName: team.name,
+            year: String(year),
+            month: String(month),
+            tbmCount: String(tbmCount),
+          });
+          sent++;
+        } catch (err) {
+          console.error(`결재 미제출 알림 실패 (${team.name}):`, err);
+        }
+      }
+      console.log(`✅ 결재 미제출 알림 ${sent}건 발송 완료`);
+    });
+  });
+  console.log('⏰ 결재 미제출 알림 스케줄러 시작 (매월 5일 오전 9시)');
+}
+
+/**
  * 모든 스케줄러 시작
  */
 export async function startAllSchedulers() {
@@ -621,6 +684,9 @@ export async function startAllSchedulers() {
 
   // 결재 미제출 알림 (매월 4일부터 매일 8시)
   scheduleApprovalReminders();
+
+  // C3. 매월 5일 오전 9시 — 지난달 결재 안 올린 팀장에게 알림
+  scheduleApprovalSubmissionReminder();
 
   // 데이터베이스 기반 동적 스케줄러
   await loadEmailSchedulesFromDB();

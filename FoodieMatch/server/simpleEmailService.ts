@@ -522,6 +522,18 @@ export async function ensureEmailConfigs() {
     // ── 이하 10종은 호출부 코드가 이미 있지만 템플릿이 DB에 없어 조용히 실패하던 것들. ──
     // 변수명은 호출부가 실제로 넘기는 키와 글자 그대로 일치해야 치환됨 (대소문자 구분).
     {
+      emailType: 'APPROVAL_SUBMISSION_REMINDER',
+      subject: '[결재 미제출] {{teamName}} {{year}}년 {{month}}월 TBM 결재를 올려주세요 ({{tbmCount}}건 작성됨)',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #dc2626;">월별 TBM 결재 요청 안내</h2>
+  <p>{{leaderName}}님, 안녕하세요.</p>
+  <p>{{teamName}}의 <strong>{{year}}년 {{month}}월 TBM {{tbmCount}}건</strong>이 작성되었으나, 결재가 아직 올라가지 않았습니다.</p>
+  <p>안전보건플랫폼 → 월별 보고서에서 결재 요청을 올려주세요.</p>
+  <p style="color: #666; font-size: 14px;">결재가 누락되면 노동부 자료 제출 시 지장이 생길 수 있습니다.</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
+    {
       emailType: 'APPROVAL_WITHDRAWN',
       subject: '[결재회수] {{TEAM_NAME}} {{YEAR}}년 {{MONTH}}월 TBM 보고서 결재 요청이 회수되었습니다',
       content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">

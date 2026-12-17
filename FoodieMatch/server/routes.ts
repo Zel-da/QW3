@@ -11796,6 +11796,7 @@ ${JSON.stringify(toolResults, null, 2)}
         scheduledDate: it.scheduledDate ? new Date(it.scheduledDate) : null,
         completedDate: it.completedDate ? new Date(it.completedDate) : null,
         remarks: it.remarks || null,
+        participantsSig: it.participantsSig || null,                             // B5 서명
       }));
       const list = await prisma.rAEvaluation.findMany({
         where: { assessmentId: req.params.id }, orderBy: { sortOrder: 'asc' },
@@ -11822,6 +11823,7 @@ ${JSON.stringify(toolResults, null, 2)}
         beforePhotos: it.beforePhotos || [],
         afterPhotos: it.afterPhotos || [],
         remarks: it.remarks || null,
+        participantsSig: it.participantsSig || null,  // B5 서명
       }));
       const list = await prisma.rAImprovement.findMany({
         where: { assessmentId: req.params.id }, orderBy: { sortOrder: 'asc' },
@@ -11867,6 +11869,78 @@ ${JSON.stringify(toolResults, null, 2)}
     } catch (error) {
       console.error('Failed to submit:', error);
       res.status(500).json({ message: '제출 실패' });
+    }
+  });
+
+  // B8. 이전 평가에서 섹션 데이터 복사 (평가 생성 직후 or DRAFT 상태에서 호출)
+  app.post("/api/risk-assessments/:id/import-from", requireAuth, async (req, res) => {
+    try {
+      const { sourceId } = req.body;
+      if (!sourceId || sourceId === req.params.id) {
+        return res.status(400).json({ message: 'sourceId가 유효하지 않습니다.' });
+      }
+      const target = await prisma.riskAssessment.findUnique({
+        where: { id: req.params.id }, select: { status: true },
+      });
+      if (!target) return res.status(404).json({ message: '대상 평가를 찾을 수 없습니다.' });
+      if (target.status === 'APPROVED') {
+        return res.status(400).json({ message: '승인 완료된 평가에는 불러올 수 없습니다.' });
+      }
+      const source = await prisma.riskAssessment.findUnique({
+        where: { id: sourceId },
+        include: {
+          preEducation: true, workerOpinions: true, safetyInfos: true,
+          evaluations: true, improvements: true, feedbackEducation: true,
+        },
+      });
+      if (!source) return res.status(404).json({ message: '소스 평가를 찾을 수 없습니다.' });
+
+      const targetId = req.params.id;
+      await prisma.$transaction(async (tx) => {
+        // 모든 섹션 초기화 후 소스에서 복제
+        await tx.rAWorkerOpinion.deleteMany({ where: { assessmentId: targetId } });
+        await tx.rAEvaluation.deleteMany({ where: { assessmentId: targetId } });
+        await tx.rAImprovement.deleteMany({ where: { assessmentId: targetId } });
+        await tx.rASafetyInfo.deleteMany({ where: { assessmentId: targetId } });
+        await tx.rAPreEducation.deleteMany({ where: { assessmentId: targetId } });
+        await tx.rAFeedbackEducation.deleteMany({ where: { assessmentId: targetId } });
+
+        if (source.workerOpinions.length) {
+          await tx.rAWorkerOpinion.createMany({
+            data: source.workerOpinions.map(({ id, assessmentId, createdAt, ...rest }) => ({ ...rest, assessmentId: targetId })),
+          });
+        }
+        if (source.evaluations.length) {
+          await tx.rAEvaluation.createMany({
+            data: source.evaluations.map(({ id, assessmentId, createdAt, completedDate, ...rest }) => ({
+              ...rest, assessmentId: targetId, completedDate: null,  // 완료일은 초기화
+            })),
+          });
+        }
+        if (source.improvements.length) {
+          await tx.rAImprovement.createMany({
+            data: source.improvements.map(({ id, assessmentId, createdAt, improvedDate, actionResult, beforePhotos, afterPhotos, ...rest }) => ({
+              ...rest, assessmentId: targetId,
+              improvedDate: null, actionResult: null, beforePhotos: [], afterPhotos: [],
+            })),
+          });
+        }
+        if (source.safetyInfos.length) {
+          await tx.rASafetyInfo.createMany({
+            data: source.safetyInfos.map(({ id, assessmentId, createdAt, updatedAt, ...rest }) => ({ ...rest, assessmentId: targetId })),
+          });
+        }
+      });
+
+      res.json({ message: '불러오기 완료', copied: {
+        workerOpinions: source.workerOpinions.length,
+        evaluations: source.evaluations.length,
+        improvements: source.improvements.length,
+        safetyInfos: source.safetyInfos.length,
+      } });
+    } catch (error) {
+      console.error('Failed to import:', error);
+      res.status(500).json({ message: '불러오기 실패' });
     }
   });
 
