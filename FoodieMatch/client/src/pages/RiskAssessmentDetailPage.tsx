@@ -1182,7 +1182,7 @@ function SectionEvaluations({ raId, data, teams, processes, raSite, readOnly }: 
     const p = processes.find(x => x.id === parseInt(pid));
     setItems(items.map((x, idx) => idx === i ? { ...x, processId: p?.id ?? null, workContent: p?.name ?? x.workContent } : x));
   };
-  const add = () => setItems([...items, { processId: null, workContent: '', hazardFactor: '', currentAction: '', riskLevel: '', improvement: '', responsibleTeamId: null, responsibleName: '', scheduledDate: null, completedDate: null, remarks: '' }]);
+  const add = () => setItems([...items, { processId: null, workContent: '', hazardFactor: '', currentAction: '', riskLevel: '', improvement: '', postImprovementRiskLevel: '', responsibleTeamId: null, responsibleName: '', scheduledDate: null, completedDate: null, remarks: '' }]);
   const remove = (i: number) => setItems(items.filter((_, idx) => idx !== i));
 
   const fmtDate = (d: any) => d ? String(d).slice(0, 10) : '';
@@ -1198,15 +1198,16 @@ function SectionEvaluations({ raId, data, teams, processes, raSite, readOnly }: 
       <CardContent className="space-y-3">
         {!readOnly && <Button variant="outline" size="sm" onClick={add}><Plus className="w-4 h-4 mr-1.5" />항목 추가</Button>}
         <div className="overflow-x-auto">
-          <Table className="min-w-[1400px]">
+          <Table className="min-w-[1500px]">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-10">#</TableHead>
                 <TableHead className="w-40">공정(작업내용)</TableHead>
                 <TableHead>유해위험요인</TableHead>
                 <TableHead>현재 안전조치</TableHead>
-                <TableHead className="w-20">위험성</TableHead>
+                <TableHead className="w-20">위험성<br/><span className="text-[10px] text-muted-foreground">(개선 전)</span></TableHead>
                 <TableHead>개선대책</TableHead>
+                <TableHead className="w-20 bg-yellow-50">위험성<br/><span className="text-[10px] text-muted-foreground">(개선 후)</span></TableHead>
                 <TableHead className="w-32">담당부서</TableHead>
                 <TableHead>담당자</TableHead>
                 <TableHead className="w-32">예정일</TableHead>
@@ -1227,8 +1228,8 @@ function SectionEvaluations({ raId, data, teams, processes, raSite, readOnly }: 
                       </SelectContent>
                     </Select>
                   </TableCell>
-                  <TableCell><Textarea rows={2} value={it.hazardFactor || ''} onChange={e => update(i, 'hazardFactor', e.target.value)} disabled={readOnly} /></TableCell>
-                  <TableCell><Textarea rows={2} value={it.currentAction || ''} onChange={e => update(i, 'currentAction', e.target.value)} disabled={readOnly} /></TableCell>
+                  <TableCell><Textarea rows={4} value={it.hazardFactor || ''} onChange={e => update(i, 'hazardFactor', e.target.value)} disabled={readOnly} /></TableCell>
+                  <TableCell><Textarea rows={4} value={it.currentAction || ''} onChange={e => update(i, 'currentAction', e.target.value)} disabled={readOnly} /></TableCell>
                   <TableCell>
                     <Select value={it.riskLevel || ''} onValueChange={v => update(i, 'riskLevel', v)} disabled={readOnly}>
                       <SelectTrigger><SelectValue placeholder="-" /></SelectTrigger>
@@ -1239,7 +1240,17 @@ function SectionEvaluations({ raId, data, teams, processes, raSite, readOnly }: 
                       </SelectContent>
                     </Select>
                   </TableCell>
-                  <TableCell><Textarea rows={2} value={it.improvement || ''} onChange={e => update(i, 'improvement', e.target.value)} disabled={readOnly} /></TableCell>
+                  <TableCell><Textarea rows={4} value={it.improvement || ''} onChange={e => update(i, 'improvement', e.target.value)} disabled={readOnly} /></TableCell>
+                  <TableCell className="bg-yellow-50/50">
+                    <Select value={it.postImprovementRiskLevel || ''} onValueChange={v => update(i, 'postImprovementRiskLevel', v)} disabled={readOnly}>
+                      <SelectTrigger><SelectValue placeholder="-" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="상">상</SelectItem>
+                        <SelectItem value="중">중</SelectItem>
+                        <SelectItem value="하">하</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </TableCell>
                   <TableCell>
                     <TeamSearchSelect
                       value={it.responsibleTeamId ? String(it.responsibleTeamId) : ''}
@@ -1255,7 +1266,7 @@ function SectionEvaluations({ raId, data, teams, processes, raSite, readOnly }: 
                   {!readOnly && <TableCell><Button variant="ghost" size="icon" onClick={() => remove(i)}><Trash2 className="w-4 h-4 text-destructive" /></Button></TableCell>}
                 </TableRow>
               ))}
-              {items.length === 0 && <TableRow><TableCell colSpan={readOnly ? 10 : 11} className="text-center text-muted-foreground py-6">항목이 없습니다</TableCell></TableRow>}
+              {items.length === 0 && <TableRow><TableCell colSpan={readOnly ? 11 : 12} className="text-center text-muted-foreground py-6">항목이 없습니다</TableCell></TableRow>}
             </TableBody>
           </Table>
         </div>

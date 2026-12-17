@@ -953,8 +953,9 @@ model RAEvaluation {
   workContent       String?
   hazardFactor      String?
   currentAction     String?
-  riskLevel         String?
+  riskLevel         String?        // 개선 전 위험성 (상/중/하)
   improvement       String?
+  postImprovementRiskLevel String?  // B4: 개선 후 위험성 (상/중/하) — 법 개정 대응
   responsibleTeamId Int?
   responsibleName   String?
   scheduledDate     DateTime?

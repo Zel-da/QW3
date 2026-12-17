@@ -11730,7 +11730,28 @@ ${JSON.stringify(toolResults, null, 2)}
   });
 
   // 리스트 섹션 bulk replace (worker-opinions, evaluations, improvements)
+  // X12. APPROVED 상태 보호 — 승인 완료 평가는 /reopen 거쳐 REVISING 상태로 바뀌어야 수정 가능
+  class RAEditForbiddenError extends Error {
+    constructor(msg: string) { super(msg); this.name = 'RAEditForbiddenError'; }
+  }
+  const assertEditableRA = async (assessmentId: string) => {
+    const ra = await prisma.riskAssessment.findUnique({
+      where: { id: assessmentId }, select: { status: true },
+    });
+    if (!ra) throw new RAEditForbiddenError('평가를 찾을 수 없습니다.');
+    if (ra.status === 'APPROVED') {
+      throw new RAEditForbiddenError('승인 완료된 평가는 바로 수정할 수 없습니다. 재수정 모드로 전환해 주세요.');
+    }
+  };
+  const handleRAEditError = (error: any, res: Response, fallback: string) => {
+    if (error instanceof RAEditForbiddenError) {
+      return res.status(400).json({ message: error.message });
+    }
+    console.error(fallback, error);
+    res.status(500).json({ message: fallback });
+  };
   const bulkReplaceSection = async (model: any, assessmentId: string, items: any[], mapper: (it: any, i: number) => any) => {
+    await assertEditableRA(assessmentId);
     await model.deleteMany({ where: { assessmentId } });
     if (items && items.length > 0) {
       await model.createMany({
@@ -11755,8 +11776,7 @@ ${JSON.stringify(toolResults, null, 2)}
       const list = await prisma.rAWorkerOpinion.findMany({ where: { assessmentId: req.params.id }, orderBy: { sortOrder: 'asc' } });
       res.json(list);
     } catch (error) {
-      console.error('Failed to save worker-opinions:', error);
-      res.status(500).json({ message: '저장 실패' });
+      return handleRAEditError(error, res, '저장 실패');
     }
   });
 
@@ -11768,8 +11788,9 @@ ${JSON.stringify(toolResults, null, 2)}
         workContent: it.workContent || null,
         hazardFactor: it.hazardFactor || null,
         currentAction: it.currentAction || null,
-        riskLevel: it.riskLevel || null,
+        riskLevel: it.riskLevel || null,                                        // 개선 전
         improvement: it.improvement || null,
+        postImprovementRiskLevel: it.postImprovementRiskLevel || null,          // B4 개선 후
         responsibleTeamId: it.responsibleTeamId ? parseInt(it.responsibleTeamId) : null,
         responsibleName: it.responsibleName || null,
         scheduledDate: it.scheduledDate ? new Date(it.scheduledDate) : null,
@@ -11782,8 +11803,7 @@ ${JSON.stringify(toolResults, null, 2)}
       });
       res.json(list);
     } catch (error) {
-      console.error('Failed to save evaluations:', error);
-      res.status(500).json({ message: '저장 실패' });
+      return handleRAEditError(error, res, '저장 실패');
     }
   });
 
@@ -11809,8 +11829,7 @@ ${JSON.stringify(toolResults, null, 2)}
       });
       res.json(list);
     } catch (error) {
-      console.error('Failed to save improvements:', error);
-      res.status(500).json({ message: '저장 실패' });
+      return handleRAEditError(error, res, '저장 실패');
     }
   });
 
@@ -11848,6 +11867,57 @@ ${JSON.stringify(toolResults, null, 2)}
     } catch (error) {
       console.error('Failed to submit:', error);
       res.status(500).json({ message: '제출 실패' });
+    }
+  });
+
+  // B6. 승인된 평가 재수정 모드로 전환 (REVISING)
+  // RAVersion에 현재 상태 자동 스냅샷 → status=REVISING → 섹션 편집 가능 → submit 시 새 버전으로 재제출
+  app.post("/api/risk-assessments/:id/reopen", requireAuth, async (req, res) => {
+    try {
+      const user = req.session.user!;
+      const ra = await prisma.riskAssessment.findUnique({
+        where: { id: req.params.id },
+        include: {
+          team: { select: { approverId: true, leaderId: true } },
+          preEducation: true, workerOpinions: true, safetyInfos: true,
+          evaluations: true, improvements: true, feedbackEducation: true,
+        },
+      });
+      if (!ra) return res.status(404).json({ message: '평가를 찾을 수 없습니다' });
+      if (ra.status !== 'APPROVED') {
+        return res.status(400).json({ message: '승인된(APPROVED) 평가만 재수정 모드로 전환 가능합니다.' });
+      }
+      // 재수정 권한: 작성자, 팀장, 결재자, ADMIN, SAFETY_TEAM
+      const isPrivileged = ['ADMIN', 'SAFETY_TEAM'].includes(user.role);
+      const isAuthor = ra.authorId === user.id;
+      const isLeader = ra.team?.leaderId === user.id;
+      const isApprover = ra.team?.approverId === user.id;
+      if (!isPrivileged && !isAuthor && !isLeader && !isApprover) {
+        return res.status(403).json({ message: '재수정 권한이 없습니다.' });
+      }
+
+      // 현재 상태를 버전 스냅샷으로 저장 (사유: 재수정 전 백업)
+      const lastVersion = await prisma.rAVersion.findFirst({
+        where: { assessmentId: ra.id }, orderBy: { version: 'desc' },
+      });
+      const nextVer = (lastVersion?.version ?? 0) + 1;
+      await prisma.rAVersion.create({
+        data: {
+          assessmentId: ra.id,
+          version: nextVer,
+          submittedById: user.id,
+          snapshot: JSON.parse(JSON.stringify(ra)),
+        },
+      });
+
+      const updated = await prisma.riskAssessment.update({
+        where: { id: ra.id },
+        data: { status: 'REVISING' },
+      });
+      res.json({ assessment: updated, snapshotVersion: nextVer });
+    } catch (error) {
+      console.error('Failed to reopen:', error);
+      res.status(500).json({ message: '재수정 모드 전환 실패' });
     }
   });
 
