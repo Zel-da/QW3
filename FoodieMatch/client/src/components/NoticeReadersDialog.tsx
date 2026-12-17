@@ -72,9 +72,9 @@ export function NoticeReadersDialog({ noticeId, noticeTitle, open, onOpenChange 
             {data && (
               <>
                 전체 {data.totalRecipients}명 중{' '}
-                <span className="text-green-700 font-medium">조회 {data.totalReaders}</span>
+                <span className="text-green-700 font-medium">조회 {data.readers.length}</span>
                 {' / '}
-                <span className="text-amber-700 font-medium">미조회 {data.totalRecipients - data.totalReaders}</span>
+                <span className="text-amber-700 font-medium">미조회 {data.unread.length}</span>
               </>
             )}
           </DialogDescription>

@@ -382,13 +382,14 @@ export default function HomePage() {
                       <TableHead className="w-[80px] text-base">이미지</TableHead>
                       <TableHead className="w-[120px] text-base">작성자</TableHead>
                       <TableHead className="w-[150px] text-base">작성일</TableHead>
+                      <TableHead className="w-[110px] text-base text-center">조회</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     <AnimatePresence mode="popLayout">
                       {filteredNotices.length === 0 && (
                         <TableRow>
-                          <TableCell colSpan={5} className="text-center text-muted-foreground py-10">
+                          <TableCell colSpan={6} className="text-center text-muted-foreground py-10">
                             {searchTerm || categoryFilter !== 'ALL' ? '검색 결과가 없습니다' : '공지사항이 없습니다'}
                           </TableCell>
                         </TableRow>
@@ -433,6 +434,18 @@ export default function HomePage() {
                             </TableCell>
                             <TableCell className="text-base">{notice.author?.name || notice.author?.username || '관리자'}</TableCell>
                             <TableCell className="text-base">{new Date(notice.createdAt).toLocaleDateString()}</TableCell>
+                            <TableCell className="text-center">
+                              {typeof (notice as any).readCount === 'number' && typeof (notice as any).totalRecipients === 'number' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setReadersDialog({ id: notice.id, title: notice.title })}
+                                  className="text-sm tabular-nums text-muted-foreground hover:text-primary hover:underline cursor-pointer"
+                                  title="클릭 시 본 사람·안 본 사람 리스트"
+                                >
+                                  👁 {(notice as any).readCount}/{(notice as any).totalRecipients}
+                                </button>
+                              ) : <span className="text-muted-foreground">-</span>}
+                            </TableCell>
                           </motion.tr>
                         );
                       })}

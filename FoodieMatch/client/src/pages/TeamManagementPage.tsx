@@ -190,7 +190,7 @@ export default function TeamManagementPage() {
   const { data: allUsers = [], isLoading: usersLoading } = useQuery<User[]>({
     queryKey: ['allUsers'],
     queryFn: fetchAllUsers,
-    enabled: currentUser?.role === 'ADMIN' || currentUser?.role === 'TEAM_LEADER' || currentUser?.role === 'EXECUTIVE_LEADER',
+    enabled: currentUser?.role === 'ADMIN' || currentUser?.role === 'SAFETY_TEAM' || currentUser?.role === 'TEAM_LEADER' || currentUser?.role === 'EXECUTIVE_LEADER',
     staleTime: 5 * 60 * 1000, // 5분 캐시 (Neon Compute 절약)
   });
 

@@ -203,6 +203,8 @@ export default function RiskAssessmentListPage() {
                           <span className="inline-flex items-center gap-1 text-xs text-blue-700 bg-blue-100 px-2 py-0.5 rounded-full"><Clock className="w-3 h-3" />제출</span>
                         ) : a.status === 'REJECTED' ? (
                           <span className="inline-flex items-center gap-1 text-xs text-red-700 bg-red-100 px-2 py-0.5 rounded-full"><AlertTriangle className="w-3 h-3" />반려</span>
+                        ) : a.status === 'REVISING' ? (
+                          <span className="inline-flex items-center gap-1 text-xs text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">재수정</span>
                         ) : (
                           <span className="inline-flex items-center gap-1 text-xs text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full">작성중</span>
                         )}

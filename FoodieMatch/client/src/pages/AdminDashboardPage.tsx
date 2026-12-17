@@ -26,13 +26,13 @@ interface MenuItem {
 const menuItems: MenuItem[] = [
   // Row 1
   { title: '사용자 관리', description: '사용자 계정 및 권한 관리', path: '/admin', roles: ['ADMIN'], icon: Users, bgColor: 'bg-green-100', iconBg: 'bg-green-500', iconColor: 'text-white' },
-  { title: '팀 관리', description: '팀 구성원 및 조직 관리', path: '/team-management', roles: ['ADMIN', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'EXECUTIVE'], icon: Building2, bgColor: 'bg-amber-100', iconBg: 'bg-amber-500', iconColor: 'text-white' },
+  { title: '팀 관리', description: '팀 구성원 및 조직 관리', path: '/team-management', roles: ['ADMIN', 'SAFETY_TEAM', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'EXECUTIVE'], icon: Building2, bgColor: 'bg-amber-100', iconBg: 'bg-amber-500', iconColor: 'text-white' },
   { title: '부서 관리', description: 'TBM 큰 분류(부서) 관리', path: '/department-management', roles: ['ADMIN'], icon: Building2, bgColor: 'bg-amber-100', iconBg: 'bg-amber-500', iconColor: 'text-white' },
   { title: '테스트 로그인', description: '다른 사용자로 로그인해 재현', path: '/admin-impersonate', roles: ['ADMIN'], icon: Users, bgColor: 'bg-pink-100', iconBg: 'bg-pink-500', iconColor: 'text-white' },
-  { title: '잠재위험 발굴', description: '현장 잠재위험 등록·개선 회신', path: '/potential-risks', roles: ['ADMIN', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'EXECUTIVE'], icon: AlertTriangle, bgColor: 'bg-amber-100', iconBg: 'bg-amber-500', iconColor: 'text-white' },
-  { title: '위험성평가', description: '사전교육·평가·개선실행 6단계', path: '/risk-assessments', roles: ['ADMIN', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'EXECUTIVE'], icon: ShieldAlert, bgColor: 'bg-red-100', iconBg: 'bg-red-500', iconColor: 'text-white' },
+  { title: '잠재위험 발굴', description: '현장 잠재위험 등록·개선 회신', path: '/potential-risks', roles: ['ADMIN', 'SAFETY_TEAM', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'EXECUTIVE'], icon: AlertTriangle, bgColor: 'bg-amber-100', iconBg: 'bg-amber-500', iconColor: 'text-white' },
+  { title: '위험성평가', description: '사전교육·평가·개선실행 6단계', path: '/risk-assessments', roles: ['ADMIN', 'SAFETY_TEAM', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'EXECUTIVE'], icon: ShieldAlert, bgColor: 'bg-red-100', iconBg: 'bg-red-500', iconColor: 'text-white' },
   { title: '교육 관리', description: '교육 과정 생성 및 수정', path: '/education-management', roles: ['ADMIN'], icon: GraduationCap, bgColor: 'bg-cyan-100', iconBg: 'bg-cyan-500', iconColor: 'text-white' },
-  { title: '교육 현황', description: '전체 교육 이수 현황 조회', path: '/education-monitoring', roles: ['ADMIN'], icon: BarChart3, bgColor: 'bg-cyan-100', iconBg: 'bg-cyan-500', iconColor: 'text-white' },
+  { title: '교육 현황', description: '전체 교육 이수 현황 조회', path: '/education-monitoring', roles: ['ADMIN', 'SAFETY_TEAM'], icon: BarChart3, bgColor: 'bg-cyan-100', iconBg: 'bg-cyan-500', iconColor: 'text-white' },
   // Row 2
   { title: 'TBM 편집', description: 'TBM 체크리스트 템플릿 수정', path: '/checklist-editor', roles: ['ADMIN'], icon: ClipboardList, bgColor: 'bg-violet-100', iconBg: 'bg-violet-500', iconColor: 'text-white' },
   { title: '점검 일정 관리', description: '월간 안전점검 일정 설정', path: '/inspection-schedule', roles: ['ADMIN'], icon: Calendar, bgColor: 'bg-orange-100', iconBg: 'bg-orange-500', iconColor: 'text-white' },
@@ -43,7 +43,7 @@ const menuItems: MenuItem[] = [
   { title: '이메일 설정', description: '알림 이메일 발송 설정', path: '/email-settings', roles: ['ADMIN'], icon: Mail, bgColor: 'bg-indigo-100', iconBg: 'bg-indigo-500', iconColor: 'text-white' },
   { title: '데이터베이스 관리', description: '시스템 데이터 백업/복원', path: '/db-management', roles: ['ADMIN'], icon: Database, bgColor: 'bg-slate-100', iconBg: 'bg-slate-500', iconColor: 'text-white' },
   { title: '관리자 업무 절차서', description: '관리자 매뉴얼 및 가이드', path: '/admin-help', roles: ['ADMIN'], icon: FileText, bgColor: 'bg-teal-100', iconBg: 'bg-teal-500', iconColor: 'text-white' },
-  { title: '사용자 도움말', description: '사용자 FAQ 및 안내', path: '/help', roles: ['ADMIN', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'EXECUTIVE'], icon: HelpCircle, bgColor: 'bg-sky-100', iconBg: 'bg-sky-500', iconColor: 'text-white' },
+  { title: '사용자 도움말', description: '사용자 FAQ 및 안내', path: '/help', roles: ['ADMIN', 'SAFETY_TEAM', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'EXECUTIVE'], icon: HelpCircle, bgColor: 'bg-sky-100', iconBg: 'bg-sky-500', iconColor: 'text-white' },
 ];
 
 // 숫자 카운트업 애니메이션 훅
@@ -199,7 +199,7 @@ export default function AdminDashboardPage() {
     enabled: user?.role === 'ADMIN',
   });
 
-  if (user?.role !== 'ADMIN' && user?.role !== 'TEAM_LEADER' && user?.role !== 'EXECUTIVE_LEADER' && user?.role !== 'EXECUTIVE') {
+  if (user?.role !== 'ADMIN' && user?.role !== 'SAFETY_TEAM' && user?.role !== 'TEAM_LEADER' && user?.role !== 'EXECUTIVE_LEADER' && user?.role !== 'EXECUTIVE') {
     return (
       <AdminPageLayout>
         <Card>

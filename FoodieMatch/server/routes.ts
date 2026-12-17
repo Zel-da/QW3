@@ -13,7 +13,7 @@ import ExcelJS from "exceljs";
 import { tbmReportSchema } from "@shared/schema";
 import { filterTeamsForReport, buildPhotoEntries } from "@shared/monthlyReportConfig";
 import sharp from "sharp";
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 // Email services are now dynamically imported where needed
 // 결재 이메일 템플릿은 DB 템플릿으로 전환됨 (APPROVAL_REQUEST, APPROVAL_APPROVED, APPROVAL_REJECTED)
 // R2 Storage for cloud deployment
@@ -262,7 +262,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // General API rate limiter: 100 requests per 15 minutes
   const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 600, // 15분당 600회 (평균 초당 ~0.67건). 전역 적용용으로 넉넉하게.
+    max: 600, // 사용자별 15분당 600회
+    // 공장 단위 NAT로 여러 명이 IP 하나를 공유하므로, 로그인 사용자는 사용자 ID 기준으로 카운트
+    keyGenerator: (req: any) => req.session?.user?.id ? `u:${req.session.user.id}` : ipKeyGenerator(req.ip || ''),
     message: { message: "요청이 너무 많습니다. 잠시 후 다시 시도해주세요." },
     standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers
     legacyHeaders: false, // Disable the `X-RateLimit-*` headers
@@ -402,7 +404,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // ==================== IMPERSONATION (ADMIN ONLY) ====================
   // Admin이 다른 사용자로 로그인 시뮬레이션. 원래 admin 세션 복구 가능.
-  app.post("/api/admin/impersonate/:userId", requireAuth, async (req, res) => {
+  app.post("/api/admin/impersonate/:userId([0-9a-fA-F-]{36})", requireAuth, async (req, res) => {
     try {
       // 현재 세션이 admin이거나 이미 impersonating(원래 admin이 있는) 상태여야 함
       const currentUser = req.session.user!;
@@ -832,7 +834,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           orderBy: { createdAt: 'desc' },
           skip,
           take: limitNum,
-          include: {
+          select: {
+            ...SAFE_USER_SELECT,
             team: {
               select: { id: true, name: true }
             }
@@ -852,7 +855,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Legacy format: return array directly
         const users = await prisma.user.findMany({
           where,
-          orderBy: { createdAt: 'desc' }
+          orderBy: { createdAt: 'desc' },
+          select: SAFE_USER_SELECT,
         });
         res.json(users);
       }
@@ -868,7 +872,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const pendingUsers = await prisma.user.findMany({
         where: { role: 'PENDING' },
         orderBy: { createdAt: 'desc' },
-        include: {
+        select: {
+          ...SAFE_USER_SELECT,
           team: { select: { id: true, name: true } }
         }
       });
@@ -882,7 +887,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Users can view their own profile, admins can view any
   app.get("/api/users/:userId", requireAuth, requireOwnership(), async (req, res) => {
     try {
-      const user = await prisma.user.findUnique({ where: { id: req.params.userId } });
+      const user = await prisma.user.findUnique({ where: { id: req.params.userId }, select: SAFE_USER_SELECT });
       if (!user) return res.status(404).json({ message: "User not found" });
       res.json(user);
     } catch (error) { res.status(500).json({ message: "Failed to fetch user" }); }
@@ -892,7 +897,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/users", requireAuth, requireRole('ADMIN'), async (req, res) => {
     try {
       const { username, email } = req.body;
-      const user = await prisma.user.create({ data: { username, email, name: username, role: 'SITE_MANAGER' } });
+      const user = await prisma.user.create({ data: { username, email, name: username, role: 'SITE_MANAGER' }, select: SAFE_USER_SELECT });
       res.status(201).json(user);
     } catch (error) { res.status(500).json({ message: "Failed to create user" }); }
   });
@@ -903,7 +908,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { name, site, password } = req.body;
       const data: any = { name, site };
       if (password) { data.password = await bcrypt.hash(password, 10); }
-      const updatedUser = await prisma.user.update({ where: { id: req.params.userId }, data });
+      const updatedUser = await prisma.user.update({ where: { id: req.params.userId }, data, select: SAFE_USER_SELECT });
       res.json(updatedUser);
     } catch (error) { res.status(500).json({ message: "Failed to update user" }); }
   });
@@ -1002,6 +1007,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const updated = await prisma.user.update({
         where: { id: userId },
         data: { status: 'SUSPENDED' } as any,
+        select: SAFE_USER_SELECT,
       });
 
       res.json({ message: "사용자가 비활성화되었습니다", user: updated });
@@ -1026,6 +1032,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const updated = await prisma.user.update({
         where: { id: userId },
         data: { status: 'ACTIVE' } as any,
+        select: SAFE_USER_SELECT,
       });
 
       res.json({ message: "사용자가 재활성화되었습니다", user: updated });
@@ -1158,7 +1165,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const data: any = {};
       if (site !== undefined) data.site = site;
       if (sites !== undefined) data.sites = sites; // 쉼표 구분 문자열 ("아산,화성")
-      const updatedUser = await prisma.user.update({ where: { id: req.params.userId }, data });
+      const updatedUser = await prisma.user.update({ where: { id: req.params.userId }, data, select: SAFE_USER_SELECT });
       res.json(updatedUser);
     } catch (error) { res.status(500).json({ message: "Failed to update site" }); }
   });
@@ -1177,7 +1184,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { userId } = req.params;
       const { role, teamId, site } = req.body;
 
-      if (!role || role === 'PENDING') {
+      if (!role || role === 'PENDING' || !ALLOWED_ROLES.has(role)) {
         return res.status(400).json({ message: "유효한 역할을 선택해주세요" });
       }
 
@@ -1197,7 +1204,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           role,
           teamId: teamId ? parseInt(teamId, 10) : null,
           site: site || null
-        }
+        },
+        select: SAFE_USER_SELECT,
       });
 
       res.json({
@@ -1555,7 +1563,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const team = await prisma.team.findUnique({
         where: { id: parseInt(req.params.teamId) },
         include: {
-          members: true,
+          members: { select: SAFE_USER_SELECT },
           leader: { select: SAFE_USER_SELECT },
           approver: { select: SAFE_USER_SELECT },
           department: true,
@@ -1635,6 +1643,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
+      // 이름 변경 시: 기존 보고서·결재에 이전 팀명을 스냅샷으로 고정 (과거 기록은 당시 팀명 유지)
+      if (name && name !== team.name) {
+        await prisma.dailyReport.updateMany({ where: { teamId: team.id, teamNameSnapshot: null }, data: { teamNameSnapshot: team.name } });
+        await prisma.monthlyApproval.updateMany({ where: { teamId: team.id, teamNameSnapshot: null }, data: { teamNameSnapshot: team.name } });
+      }
+
       const updatedTeam = await prisma.team.update({
         where: { id: parseInt(teamId) },
         data: {
@@ -1676,6 +1690,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           where: { id: teamIdNum },
           data: { isActive: false },
         });
+        // 비활성화 시점 팀명 스냅샷 (PUT /deactivate와 동일 동작)
+        await tx.dailyReport.updateMany({ where: { teamId: teamIdNum, teamNameSnapshot: null }, data: { teamNameSnapshot: team.name } });
+        await tx.monthlyApproval.updateMany({ where: { teamId: teamIdNum, teamNameSnapshot: null }, data: { teamNameSnapshot: team.name } });
         await tx.auditLog.create({
           data: {
             action: 'DELETE',
@@ -1818,7 +1835,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const teamIdNum = parseInt(req.params.teamId);
       let template = await prisma.checklistTemplate.findFirst({
         where: { teamId: teamIdNum },
-        include: { templateItems: { orderBy: { displayOrder: 'asc' } } },
+        include: { templateItems: { where: { isActive: true }, orderBy: { displayOrder: 'asc' } } },
       });
       // 없으면 즉시 생성 — 편집 시 template.id가 필요하므로 (다른 팀 복사·PUT 저장에 필수)
       if (!template) {
@@ -1828,7 +1845,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             teamId: teamIdNum,
             name: team?.name ? `${team.name} 체크리스트` : '기본 체크리스트',
           },
-          include: { templateItems: { orderBy: { displayOrder: 'asc' } } },
+          include: { templateItems: { where: { isActive: true }, orderBy: { displayOrder: 'asc' } } },
         });
       }
       res.json(template);
@@ -1841,7 +1858,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/teams/:teamId/users", requireAuth, async (req, res) => {
     try {
       const { teamId } = req.params;
-      const users = await prisma.user.findMany({ where: { teamId: parseInt(teamId) }, orderBy: { name: 'asc' } });
+      const users = await prisma.user.findMany({ where: { teamId: parseInt(teamId) }, orderBy: { name: 'asc' }, select: SAFE_USER_SELECT });
       res.json(users);
     } catch (error) { res.status(500).json({ message: "Failed to fetch team users" }); }
   });
@@ -2226,7 +2243,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // 특정 안전점검 상세 조회
-  app.get("/api/safety-inspections/:inspectionId", requireAuth, async (req, res) => {
+  app.get("/api/safety-inspections/:inspectionId([0-9a-fA-F-]{36})", requireAuth, async (req, res) => {
     try {
       const { inspectionId } = req.params;
 
@@ -2636,7 +2653,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         return {
           teamId: team.id,
-          teamName: team.name,
+          // 과거 월은 당시 팀명(스냅샷) 우선
+          teamName: approval?.teamNameSnapshot || team.name,
           site: team.site,
           leaderName: team.leader?.name || team.leader?.username || '-',
           status,
@@ -2663,6 +2681,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // 결재 응답의 monthlyReport.team.name을 당시 팀명(teamNameSnapshot)으로 치환
+  const applyTeamSnapshot = (a: any) => {
+    const mr = a?.monthlyReport;
+    if (mr?.teamNameSnapshot && mr.team) mr.team = { ...mr.team, name: mr.teamNameSnapshot };
+    return a;
+  };
+
+  // TBM 보고서의 team.name을 당시 팀명(teamNameSnapshot)으로 치환
+  const withReportTeamSnapshot = (r: any) =>
+    r?.teamNameSnapshot && r.team ? { ...r, team: { ...r.team, name: r.teamNameSnapshot } } : r;
+
   // (레거시) POST /api/approvals/request — 클라이언트에서 호출하지 않음.
   // 신규 경로: POST /api/monthly-approvals/request (이메일 발송·검증 포함).
   // 혹시 외부에서 호출할 가능성 대비 410 Gone 응답 유지.
@@ -2685,12 +2714,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         include: {
           requester: { select: SAFE_USER_SELECT },
           approver: { select: SAFE_USER_SELECT },
-          monthlyReport: true
+          monthlyReport: { include: { team: true } }
         },
         orderBy: { requestedAt: 'desc' }
       });
 
-      res.json(approvals);
+      res.json(approvals.map(applyTeamSnapshot));
     } catch (error) {
       console.error("Failed to fetch pending approvals:", error);
       res.status(500).json({ message: "결재 목록을 불러오는데 실패했습니다" });
@@ -2724,6 +2753,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // ApprovalRequest 상태와 MonthlyApproval.status/approvedAt을 원자적으로 업데이트
       // (이전엔 AR만 바뀌고 MA는 그대로여서 UI/통계 불일치 발생)
       const updated = await prisma.$transaction(async (tx) => {
+        // 동시 처리 방지: PENDING인 경우에만 선점. 이미 처리됐으면 409
+        const claimed = await tx.approvalRequest.updateMany({ where: { id, status: 'PENDING' }, data: { status: 'APPROVED' } });
+        if (claimed.count === 0) throw Object.assign(new Error('ALREADY_PROCESSED'), { code: 'ALREADY_PROCESSED' });
         const ar = await tx.approvalRequest.update({
           where: { id },
           data: {
@@ -2765,6 +2797,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(updated);
     } catch (error) {
+      if ((error as any)?.code === 'ALREADY_PROCESSED') {
+        return res.status(409).json({ message: "이미 처리된 결재입니다. 새로고침 후 확인하세요." });
+      }
       console.error("Failed to approve:", error);
       res.status(500).json({ message: "결재 승인에 실패했습니다" });
     }
@@ -2795,6 +2830,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // 반려도 AR·MA 원자적 업데이트. MA는 DRAFT로 되돌려 재요청 가능하게.
       const updated = await prisma.$transaction(async (tx) => {
+        // 동시 처리 방지: PENDING인 경우에만 선점. 이미 처리됐으면 409
+        const claimed = await tx.approvalRequest.updateMany({ where: { id, status: 'PENDING' }, data: { status: 'REJECTED' } });
+        if (claimed.count === 0) throw Object.assign(new Error('ALREADY_PROCESSED'), { code: 'ALREADY_PROCESSED' });
         const ar = await tx.approvalRequest.update({
           where: { id },
           data: {
@@ -2836,6 +2874,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(updated);
     } catch (error) {
+      if ((error as any)?.code === 'ALREADY_PROCESSED') {
+        return res.status(409).json({ message: "이미 처리된 결재입니다. 새로고침 후 확인하세요." });
+      }
       console.error("Failed to reject:", error);
       res.status(500).json({ message: "결재 반려에 실패했습니다" });
     }
@@ -2945,7 +2986,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "결재 요청의 당사자(요청자/결재자)만 열람할 수 있습니다." });
       }
 
-      res.json(approval);
+      res.json(applyTeamSnapshot(approval));
     } catch (error) {
       console.error("Failed to fetch approval:", error);
       res.status(500).json({ message: "결재 정보를 불러오는데 실패했습니다" });
@@ -2978,7 +3019,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       });
 
-      res.json(approvals);
+      res.json(approvals.map(applyTeamSnapshot));
     } catch (error) {
       console.error("Failed to fetch sent approvals:", error);
       res.status(500).json({ message: "결재 요청 목록을 불러오는데 실패했습니다" });
@@ -3011,7 +3052,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       });
 
-      res.json(approvals);
+      res.json(approvals.map(applyTeamSnapshot));
     } catch (error) {
       console.error("Failed to fetch received approvals:", error);
       res.status(500).json({ message: "받은 결재 목록을 불러오는데 실패했습니다" });
@@ -3789,8 +3830,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         include: { attachments: true }
       });
       if (!notice) return res.status(404).json({ message: "Notice not found" });
+      // 본인 읽음 여부 — 클라이언트가 이미 읽은 공지를 다시 mark-read 하지 않도록
+      const myRead = await prisma.noticeRead.findUnique({
+        where: { noticeId_userId: { noticeId: notice.id, userId: req.session.user!.id } },
+        select: { id: true },
+      });
       await prisma.notice.update({ where: { id: req.params.noticeId }, data: { viewCount: { increment: 1 } } });
-      res.json(notice);
+      res.json({ ...notice, isRead: !!myRead });
     } catch (error) {
       console.error('Failed to fetch notice:', error);
       res.status(500).json({ message: "Failed to fetch notice" });
@@ -4186,7 +4232,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
 
         res.json({
-          data: reports,
+          data: reports.map(withReportTeamSnapshot),
           pagination: {
             page: pageNum,
             limit: limitNum,
@@ -4201,7 +4247,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           include: { team: true },
           orderBy: { reportDate: 'desc' }
         });
-        res.json(reports);
+        res.json(reports.map(withReportTeamSnapshot));
       }
     } catch (error) {
       console.error('Failed to fetch reports:', error);
@@ -7555,6 +7601,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   
 
+    // 과정에 평가 문항이 있는지 — 있으면 평가 합격으로만 수료 처리
+    const courseHasAssessment = async (courseId: string) =>
+      (await prisma.assessment.count({ where: { courseId } })) > 0;
+
     app.put("/api/users/:userId/progress/:courseId", requireAuth, requireOwnership(), async (req, res) => {
 
       try {
@@ -7587,11 +7637,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
 
 
-        // 수료 기준 정규화 — currentStep===3 또는 progress>=100 이면 completed=true 자동 세팅
-        // (이전엔 클라이언트가 completed를 안 보내면 false로 남아 "미시작 75" 같은 카운트 왜곡 발생)
-        const normalizedCompleted = completed === true
-          || currentStep === 3
-          || (typeof progress === 'number' && progress >= 100);
+        // 수료 기준 정규화
+        // - 평가(시험)가 있는 과정: 평가 합격(completed=true)으로만 수료. 영상 100%·3단계 도달만으로는 수료 아님
+        // - 평가 없는 과정: currentStep===3 또는 progress>=100 이면 수료
+        // - 한 번 수료한 기록은 되돌리지 않음
+        const hasAssessment = await courseHasAssessment(courseId);
+        const normalizedCompleted = existingProgress?.completed === true
+          || completed === true
+          || (!hasAssessment && (currentStep === 3 || (typeof progress === 'number' && progress >= 100)));
 
         if (existingProgress) {
           const updatedProgress = await prisma.userProgress.update({
@@ -7652,10 +7705,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const newTimeSpent = timeSpent !== undefined ? Math.max(timeSpent, existingProgress.timeSpent) : existingProgress.timeSpent;
           const newProgress = progress !== undefined ? Math.max(progress, existingProgress.progress) : existingProgress.progress;
           const newStep = currentStep !== undefined ? Math.max(currentStep, existingProgress.currentStep) : existingProgress.currentStep;
+          const hasAssessment = await courseHasAssessment(courseId);
           const normalizedCompleted = existingProgress.completed
             || completed === true
-            || newStep === 3
-            || (typeof newProgress === 'number' && newProgress >= 100);
+            || (!hasAssessment && (newStep === 3 || (typeof newProgress === 'number' && newProgress >= 100)));
 
           const updatedProgress = await prisma.userProgress.update({
             where: { id: existingProgress.id },
@@ -7671,7 +7724,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         } else {
           const initStep = currentStep || 1;
           const initProgress = progress || 0;
-          const normalizedCompleted = completed === true || initStep === 3 || initProgress >= 100;
+          const normalizedCompleted = completed === true
+            || (!(await courseHasAssessment(courseId)) && (initStep === 3 || initProgress >= 100));
           const newProgress = await prisma.userProgress.create({
             data: {
               userId,
@@ -8064,26 +8118,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       });
 
-      // 삭제 대상 판정: 유지되는 기존 숫자 id 목록 밖의 항목 삭제
-      const incomingItemIds = items
-        .map((item: any) => (typeof item.id === 'number' ? item.id : parseInt(item.id)))
-        .filter((n: number) => n && !isNaN(n));
-      // Only delete if there are existing items to preserve (avoid deleting all when empty)
-      if (incomingItemIds.length > 0) {
-        await prisma.templateItem.deleteMany({
-          where: {
-            templateId: parsedTemplateId,
-            id: { notIn: incomingItemIds },
-          },
-        });
-      } else if (items.length === 0) {
-        // If items array is empty, delete all items for this template
-        await prisma.templateItem.deleteMany({
-          where: { templateId: parsedTemplateId },
-        });
-      }
-
-      await Promise.all(updatePromises);
+      // 생성·수정을 먼저 끝낸 뒤, 결과 id 전체를 기준으로 제거 대상 판정 (새로 만든 항목이 함께 지워지는 경쟁 방지)
+      const savedItems = await Promise.all(updatePromises);
+      const keepIds = savedItems.map((it: any) => it.id);
+      // 제거 대상: 과거 TBM 답변이 있으면 비활성화(이력 보존), 없으면 실제 삭제
+      const removeWhere = { templateId: parsedTemplateId, isActive: true, id: { notIn: keepIds } };
+      await prisma.templateItem.updateMany({
+        where: { ...removeWhere, reportDetails: { some: {} } },
+        data: { isActive: false },
+      });
+      await prisma.templateItem.deleteMany({
+        where: { ...removeWhere, reportDetails: { none: {} } },
+      });
 
       res.json({ message: "Template updated successfully" });
     } catch (error) {
@@ -10189,7 +10235,7 @@ ${JSON.stringify(toolResults, null, 2)}
         prisma.factory.findMany(),
         prisma.teamEquipment.findMany(),
         prisma.course.findMany(),
-        prisma.checklistTemplate.findMany({ include: { items: true } }),
+        prisma.checklistTemplate.findMany({ include: { templateItems: true } }),
         prisma.dailyReport.findMany(),
         prisma.reportDetail.findMany(),
         prisma.reportSignature.findMany(),
@@ -11476,7 +11522,8 @@ ${JSON.stringify(toolResults, null, 2)}
         data.repliedAt = new Date();
       }
       if (data.isCompleted === true) data.status = 'COMPLETED';
-      else if (isReplyChange || risk.repliedById) data.status = data.isCompleted === false ? 'IN_PROGRESS' : (risk.status === 'COMPLETED' && data.isCompleted !== true ? 'IN_PROGRESS' : risk.status === 'PENDING' ? 'IN_PROGRESS' : risk.status);
+      // 안전팀 입력란만 수정한 경우(isReplyChange=false)엔 상태 유지 — 완료 건이 진행중으로 되돌아가던 문제
+      else if (isReplyChange) data.status = data.isCompleted === false ? 'IN_PROGRESS' : (risk.status === 'COMPLETED' && data.isCompleted !== true ? 'IN_PROGRESS' : risk.status === 'PENDING' ? 'IN_PROGRESS' : risk.status);
 
       const updated = await prisma.potentialRisk.update({
         where: { id: req.params.id },
@@ -11679,6 +11726,7 @@ ${JSON.stringify(toolResults, null, 2)}
 
   app.put("/api/risk-assessments/:id", requireAuth, async (req, res) => {
     try {
+      await assertEditableRA(req.params.id, req.session.user!);
       const { evaluatedAt, authorSignature, approverSignature, rejectionReason, processName } = req.body;
       const data: any = {};
       if (evaluatedAt !== undefined) data.evaluatedAt = new Date(evaluatedAt);
@@ -11689,8 +11737,7 @@ ${JSON.stringify(toolResults, null, 2)}
       const ra = await prisma.riskAssessment.update({ where: { id: req.params.id }, data });
       res.json(ra);
     } catch (error) {
-      console.error('Failed to update risk-assessment:', error);
-      res.status(500).json({ message: '수정 실패' });
+      return handleRAEditError(error, res, '수정 실패');
     }
   });
 
@@ -11726,7 +11773,7 @@ ${JSON.stringify(toolResults, null, 2)}
   // 섹션별 upsert
   app.put("/api/risk-assessments/:id/pre-education", requireAuth, async (req, res) => {
     try {
-      await assertEditableRA(req.params.id);
+      await assertEditableRA(req.params.id, req.session.user!);
       const { conductedAt, attendees } = req.body;
       const existing = await prisma.rAPreEducation.findUnique({ where: { assessmentId: req.params.id } });
       const data = { conductedAt: conductedAt ? new Date(conductedAt) : null, attendees: attendees || [] };
@@ -11741,7 +11788,7 @@ ${JSON.stringify(toolResults, null, 2)}
 
   app.put("/api/risk-assessments/:id/feedback-education", requireAuth, async (req, res) => {
     try {
-      await assertEditableRA(req.params.id);
+      await assertEditableRA(req.params.id, req.session.user!);
       const { conductedAt, attendees } = req.body;
       const existing = await prisma.rAFeedbackEducation.findUnique({ where: { assessmentId: req.params.id } });
       const data = { conductedAt: conductedAt ? new Date(conductedAt) : null, attendees: attendees || [] };
@@ -11757,7 +11804,7 @@ ${JSON.stringify(toolResults, null, 2)}
   // 안전보건정보 — 다중 조사표 CRUD
   app.post("/api/risk-assessments/:id/safety-infos", requireAuth, async (req, res) => {
     try {
-      await assertEditableRA(req.params.id);
+      await assertEditableRA(req.params.id, req.session.user!);
       const { title } = req.body;
       const existingCount = await prisma.rASafetyInfo.count({ where: { assessmentId: req.params.id } });
       const info = await prisma.rASafetyInfo.create({
@@ -11777,7 +11824,7 @@ ${JSON.stringify(toolResults, null, 2)}
 
   app.put("/api/risk-assessments/:id/safety-infos/:infoId", requireAuth, async (req, res) => {
     try {
-      await assertEditableRA(req.params.id);
+      await assertEditableRA(req.params.id, req.session.user!);
       const { title, rawMaterial, product, workerCount, processSteps, checklist, participantsSig } = req.body;
       const data: any = {};
       if (title !== undefined) data.title = title || null;
@@ -11796,7 +11843,7 @@ ${JSON.stringify(toolResults, null, 2)}
 
   app.delete("/api/risk-assessments/:id/safety-infos/:infoId", requireAuth, async (req, res) => {
     try {
-      await assertEditableRA(req.params.id);
+      await assertEditableRA(req.params.id, req.session.user!);
       await prisma.rASafetyInfo.delete({ where: { id: req.params.infoId } });
       res.json({ message: '조사표 삭제됨' });
     } catch (error) {
@@ -11807,6 +11854,7 @@ ${JSON.stringify(toolResults, null, 2)}
   // 호환성 유지: 레거시 /safety-info (단수) → 첫 번째 조사표에 upsert
   app.put("/api/risk-assessments/:id/safety-info", requireAuth, async (req, res) => {
     try {
+      await assertEditableRA(req.params.id, req.session.user!);
       const { rawMaterial, product, workerCount, processSteps, checklist } = req.body;
       const existing = await prisma.rASafetyInfo.findFirst({ where: { assessmentId: req.params.id }, orderBy: { sortOrder: 'asc' } });
       const data = {
@@ -11821,24 +11869,53 @@ ${JSON.stringify(toolResults, null, 2)}
         : await prisma.rASafetyInfo.create({ data: { assessmentId: req.params.id, title: '조사표 1', sortOrder: 0, ...data } });
       res.json(result);
     } catch (error) {
-      console.error('Failed to save safety-info:', error);
-      res.status(500).json({ message: '저장 실패' });
+      return handleRAEditError(error, res, '저장 실패');
     }
   });
 
   // 리스트 섹션 bulk replace (worker-opinions, evaluations, improvements)
   // X12. APPROVED 상태 보호 — 승인 완료 평가는 /reopen 거쳐 REVISING 상태로 바뀌어야 수정 가능
+  // 섹션 공통 서명 조회: sectionSignatures[key] 우선, 없으면 첫 행의 participantsSig (구버전 데이터)
+  const sectionSigList = (ra: any, key: 'opinion' | 'eval' | 'imp', rows: any[]): any[] => {
+    const fromRa = ra?.sectionSignatures?.[key];
+    if (Array.isArray(fromRa)) return fromRa;
+    const first = rows?.[0]?.participantsSig;
+    return Array.isArray(first) ? first : [];
+  };
   class RAEditForbiddenError extends Error {
     constructor(msg: string) { super(msg); this.name = 'RAEditForbiddenError'; }
   }
-  const assertEditableRA = async (assessmentId: string) => {
+  // 편집 가능 상태(DRAFT·REJECTED·REVISING) + 편집 권한(작성자·소속 팀원·팀장·결재자·ADMIN·SAFETY_TEAM) 동시 검증
+  const assertEditableRA = async (assessmentId: string, user?: { id: string; role: string; teamId?: number | null }) => {
     const ra = await prisma.riskAssessment.findUnique({
-      where: { id: assessmentId }, select: { status: true },
+      where: { id: assessmentId },
+      select: { status: true, authorId: true, teamId: true, team: { select: { leaderId: true, approverId: true } } },
     });
     if (!ra) throw new RAEditForbiddenError('평가를 찾을 수 없습니다.');
     if (ra.status === 'APPROVED') {
       throw new RAEditForbiddenError('승인 완료된 평가는 바로 수정할 수 없습니다. 재수정 모드로 전환해 주세요.');
     }
+    if (ra.status === 'SUBMITTED') {
+      throw new RAEditForbiddenError('결재 대기 중인 평가는 수정할 수 없습니다. 반려되거나 승인 후 재수정 모드에서 수정하세요.');
+    }
+    if (user) {
+      const ok = ['ADMIN', 'SAFETY_TEAM'].includes(user.role)
+        || ra.authorId === user.id
+        || ra.teamId === user.teamId
+        || ra.team?.leaderId === user.id
+        || ra.team?.approverId === user.id;
+      if (!ok) throw new RAEditForbiddenError('이 평가를 수정할 권한이 없습니다 (작성자·소속 팀·결재자·안전팀만 가능).');
+    }
+  };
+  // 섹션 공통 참여자 서명 저장 — RiskAssessment.sectionSignatures[key]
+  const saveSectionSignatures = async (assessmentId: string, key: 'opinion' | 'eval' | 'imp', sigs: unknown) => {
+    if (!Array.isArray(sigs)) return;
+    const ra = await prisma.riskAssessment.findUnique({ where: { id: assessmentId }, select: { sectionSignatures: true } });
+    const current = (ra?.sectionSignatures && typeof ra.sectionSignatures === 'object') ? ra.sectionSignatures as Record<string, unknown> : {};
+    await prisma.riskAssessment.update({
+      where: { id: assessmentId },
+      data: { sectionSignatures: { ...current, [key]: sigs } as any },
+    });
   };
   const handleRAEditError = (error: any, res: Response, fallback: string) => {
     if (error instanceof RAEditForbiddenError) {
@@ -11848,7 +11925,6 @@ ${JSON.stringify(toolResults, null, 2)}
     res.status(500).json({ message: fallback });
   };
   const bulkReplaceSection = async (model: any, assessmentId: string, items: any[], mapper: (it: any, i: number) => any) => {
-    await assertEditableRA(assessmentId);
     await model.deleteMany({ where: { assessmentId } });
     if (items && items.length > 0) {
       await model.createMany({
@@ -11859,7 +11935,9 @@ ${JSON.stringify(toolResults, null, 2)}
 
   app.put("/api/risk-assessments/:id/worker-opinions", requireAuth, async (req, res) => {
     try {
-      const { items } = req.body;
+      const { items, sectionSignatures } = req.body;
+      await assertEditableRA(req.params.id, req.session.user!);
+      await saveSectionSignatures(req.params.id, 'opinion', sectionSignatures);
       await bulkReplaceSection(prisma.rAWorkerOpinion, req.params.id, items || [], (it) => ({
         processId: it.processId ? parseInt(it.processId) : null,
         workContent: it.workContent || null,
@@ -11879,7 +11957,9 @@ ${JSON.stringify(toolResults, null, 2)}
 
   app.put("/api/risk-assessments/:id/evaluations", requireAuth, async (req, res) => {
     try {
-      const { items } = req.body;
+      const { items, sectionSignatures } = req.body;
+      await assertEditableRA(req.params.id, req.session.user!);
+      await saveSectionSignatures(req.params.id, 'eval', sectionSignatures);
       await bulkReplaceSection(prisma.rAEvaluation, req.params.id, items || [], (it) => ({
         processId: it.processId ? parseInt(it.processId) : null,
         workContent: it.workContent || null,
@@ -11893,7 +11973,7 @@ ${JSON.stringify(toolResults, null, 2)}
         scheduledDate: it.scheduledDate ? new Date(it.scheduledDate) : null,
         completedDate: it.completedDate ? new Date(it.completedDate) : null,
         remarks: it.remarks || null,
-        participantsSig: it.participantsSig || null,                             // B5 서명
+        participantsSig: Array.isArray(it.participantsSig) ? it.participantsSig : [],                             // B5 서명
       }));
       const list = await prisma.rAEvaluation.findMany({
         where: { assessmentId: req.params.id }, orderBy: { sortOrder: 'asc' },
@@ -11907,7 +11987,9 @@ ${JSON.stringify(toolResults, null, 2)}
 
   app.put("/api/risk-assessments/:id/improvements", requireAuth, async (req, res) => {
     try {
-      const { items } = req.body;
+      const { items, sectionSignatures } = req.body;
+      await assertEditableRA(req.params.id, req.session.user!);
+      await saveSectionSignatures(req.params.id, 'imp', sectionSignatures);
       await bulkReplaceSection(prisma.rAImprovement, req.params.id, items || [], (it) => ({
         processId: it.processId ? parseInt(it.processId) : null,
         processName: it.processName || null,
@@ -11920,7 +12002,7 @@ ${JSON.stringify(toolResults, null, 2)}
         beforePhotos: it.beforePhotos || [],
         afterPhotos: it.afterPhotos || [],
         remarks: it.remarks || null,
-        participantsSig: it.participantsSig || null,  // B5 서명
+        participantsSig: Array.isArray(it.participantsSig) ? it.participantsSig : [],  // B5 서명
       }));
       const list = await prisma.rAImprovement.findMany({
         where: { assessmentId: req.params.id }, orderBy: { sortOrder: 'asc' },
@@ -11937,6 +12019,7 @@ ${JSON.stringify(toolResults, null, 2)}
     try {
       const user = req.session.user!;
       const { authorSignature } = req.body;
+      await assertEditableRA(req.params.id, user);  // DRAFT·REJECTED·REVISING만 제출 가능
       const ra = await prisma.riskAssessment.findUnique({
         where: { id: req.params.id },
         include: {
@@ -11964,8 +12047,7 @@ ${JSON.stringify(toolResults, null, 2)}
       });
       res.json({ assessment: updated, version: nextVer });
     } catch (error) {
-      console.error('Failed to submit:', error);
-      res.status(500).json({ message: '제출 실패' });
+      return handleRAEditError(error, res, '제출 실패');
     }
   });
 
@@ -11976,13 +12058,7 @@ ${JSON.stringify(toolResults, null, 2)}
       if (!sourceId || sourceId === req.params.id) {
         return res.status(400).json({ message: 'sourceId가 유효하지 않습니다.' });
       }
-      const target = await prisma.riskAssessment.findUnique({
-        where: { id: req.params.id }, select: { status: true },
-      });
-      if (!target) return res.status(404).json({ message: '대상 평가를 찾을 수 없습니다.' });
-      if (target.status === 'APPROVED') {
-        return res.status(400).json({ message: '승인 완료된 평가에는 불러올 수 없습니다.' });
-      }
+      await assertEditableRA(req.params.id, req.session.user!);
       const source = await prisma.riskAssessment.findUnique({
         where: { id: sourceId },
         include: {
@@ -12004,40 +12080,51 @@ ${JSON.stringify(toolResults, null, 2)}
 
         if (source.workerOpinions.length) {
           await tx.rAWorkerOpinion.createMany({
-            data: source.workerOpinions.map(({ id, assessmentId, createdAt, ...rest }) => ({ ...rest, assessmentId: targetId })),
+            data: source.workerOpinions.map(({ id, assessmentId, createdAt, participantsSig, ...rest }) => ({ ...rest, assessmentId: targetId, participantsSig: [] })),
           });
         }
         if (source.evaluations.length) {
           await tx.rAEvaluation.createMany({
-            data: source.evaluations.map(({ id, assessmentId, createdAt, completedDate, ...rest }) => ({
-              ...rest, assessmentId: targetId, completedDate: null,  // 완료일은 초기화
+            data: source.evaluations.map(({ id, assessmentId, createdAt, completedDate, participantsSig, ...rest }) => ({
+              ...rest, assessmentId: targetId, completedDate: null, participantsSig: [],  // 완료일·서명 초기화
             })),
           });
         }
         if (source.improvements.length) {
           await tx.rAImprovement.createMany({
-            data: source.improvements.map(({ id, assessmentId, createdAt, improvedDate, actionResult, beforePhotos, afterPhotos, ...rest }) => ({
-              ...rest, assessmentId: targetId,
+            data: source.improvements.map(({ id, assessmentId, createdAt, improvedDate, actionResult, beforePhotos, afterPhotos, participantsSig, ...rest }) => ({
+              ...rest, assessmentId: targetId, participantsSig: [],
               improvedDate: null, actionResult: null, beforePhotos: [], afterPhotos: [],
             })),
           });
         }
         if (source.safetyInfos.length) {
           await tx.rASafetyInfo.createMany({
-            data: source.safetyInfos.map(({ id, assessmentId, createdAt, updatedAt, ...rest }) => ({ ...rest, assessmentId: targetId })),
+            data: source.safetyInfos.map(({ id, assessmentId, createdAt, updatedAt, participantsSig, ...rest }) => ({ ...rest, assessmentId: targetId, participantsSig: [] })) as any,
           });
+        }
+        // 교육 섹션은 참석자 명단만 복사 (서명·실시일은 새 평가에서 다시 받음)
+        const stripSig = (att: any) => Array.isArray(att)
+          ? att.map((a: any) => ({ ...a, signature: '', signedAt: undefined }))
+          : [];
+        if (source.preEducation) {
+          await tx.rAPreEducation.create({ data: { assessmentId: targetId, conductedAt: null, attendees: stripSig(source.preEducation.attendees) } });
+        }
+        if (source.feedbackEducation) {
+          await tx.rAFeedbackEducation.create({ data: { assessmentId: targetId, conductedAt: null, attendees: stripSig(source.feedbackEducation.attendees) } });
         }
       });
 
       res.json({ message: '불러오기 완료', copied: {
+        preEducation: !!source.preEducation,
+        feedbackEducation: !!source.feedbackEducation,
         workerOpinions: source.workerOpinions.length,
         evaluations: source.evaluations.length,
         improvements: source.improvements.length,
         safetyInfos: source.safetyInfos.length,
       } });
     } catch (error) {
-      console.error('Failed to import:', error);
-      res.status(500).json({ message: '불러오기 실패' });
+      return handleRAEditError(error, res, '불러오기 실패');
     }
   });
 
@@ -12057,6 +12144,9 @@ ${JSON.stringify(toolResults, null, 2)}
       if (!ra) return res.status(404).json({ message: '평가를 찾을 수 없습니다' });
       if (ra.status !== 'APPROVED') {
         return res.status(400).json({ message: '승인된(APPROVED) 평가만 재수정 모드로 전환 가능합니다.' });
+      }
+      if (ra.postImprovementStatus === 'PENDING') {
+        return res.status(400).json({ message: '개선 후 재결재가 진행 중입니다. 결재 완료 후 재수정하세요.' });
       }
       // 재수정 권한: 작성자, 팀장, 결재자, ADMIN, SAFETY_TEAM
       const isPrivileged = ['ADMIN', 'SAFETY_TEAM'].includes(user.role);
@@ -12083,7 +12173,8 @@ ${JSON.stringify(toolResults, null, 2)}
 
       const updated = await prisma.riskAssessment.update({
         where: { id: ra.id },
-        data: { status: 'REVISING' },
+        // 재수정 후 다시 승인받으면 개선 후 재결재도 새로 받아야 하므로 초기화
+        data: { status: 'REVISING', postImprovementStatus: null, postImprovementApproverSig: null, postImprovementApprovedAt: null },
       });
       res.json({ assessment: updated, snapshotVersion: nextVer });
     } catch (error) {
@@ -12095,17 +12186,39 @@ ${JSON.stringify(toolResults, null, 2)}
   // B7. 개선 후 재결재 요청 — 작성자가 개선 완료 후 추가 결재 요청
   app.post("/api/risk-assessments/:id/request-post-improvement-approval", requireAuth, async (req, res) => {
     try {
+      const user = req.session.user!;
       const ra = await prisma.riskAssessment.findUnique({
-        where: { id: req.params.id }, select: { status: true, teamId: true },
+        where: { id: req.params.id },
+        select: {
+          status: true, teamId: true, authorId: true, site: true, postImprovementStatus: true,
+          team: { select: { name: true, leaderId: true, approver: { select: { id: true, name: true, username: true, email: true } } } },
+        },
       });
       if (!ra) return res.status(404).json({ message: '평가를 찾을 수 없습니다' });
       if (ra.status !== 'APPROVED') {
         return res.status(400).json({ message: '최초 결재가 승인 완료된 평가만 개선 후 재결재 요청 가능합니다.' });
       }
+      if (ra.postImprovementStatus === 'PENDING' || ra.postImprovementStatus === 'APPROVED') {
+        return res.status(400).json({ message: '이미 개선 후 재결재가 요청되었거나 완료되었습니다.' });
+      }
+      const canRequest = ['ADMIN', 'SAFETY_TEAM'].includes(user.role)
+        || ra.authorId === user.id || ra.teamId === user.teamId || ra.team?.leaderId === user.id;
+      if (!canRequest) return res.status(403).json({ message: '재결재 요청 권한이 없습니다.' });
+      if (!ra.team?.approver) return res.status(400).json({ message: '팀 결재자가 지정되어 있지 않습니다. 팀 관리에서 결재자를 먼저 지정하세요.' });
+
       const updated = await prisma.riskAssessment.update({
         where: { id: req.params.id },
         data: { postImprovementStatus: 'PENDING' },
       });
+      if (ra.team.approver.email) {
+        const { sendEmailByType } = await import('./simpleEmailService');
+        sendEmailByType('RA_POST_IMPROVEMENT_REQUEST', ra.team.approver.email, ra.team.approver.id, {
+          APPROVER_NAME: ra.team.approver.name || ra.team.approver.username,
+          REQUESTER_NAME: user.name || user.username,
+          TEAM_NAME: ra.team.name,
+          SITE: ra.site,
+        }).catch(() => {});
+      }
       res.json(updated);
     } catch (error) {
       console.error('Failed to request post-improvement approval:', error);
@@ -12137,6 +12250,17 @@ ${JSON.stringify(toolResults, null, 2)}
           postImprovementApprovedAt: new Date(),
         },
       });
+      if (ra.authorId) {
+        const author = await prisma.user.findUnique({ where: { id: ra.authorId }, select: { id: true, name: true, username: true, email: true } });
+        if (author?.email) {
+          const { sendEmailByType } = await import('./simpleEmailService');
+          sendEmailByType('RA_POST_IMPROVEMENT_APPROVED', author.email, author.id, {
+            AUTHOR_NAME: author.name || author.username,
+            APPROVER_NAME: user.name || user.username,
+            SITE: ra.site,
+          }).catch(() => {});
+        }
+      }
       res.json(updated);
     } catch (error) {
       console.error('Failed to approve post-improvement:', error);
@@ -12253,7 +12377,7 @@ ${JSON.stringify(toolResults, null, 2)}
         opWs.getCell(r, 6).value = o.currentAction || '';
         opWs.getCell(r, 7).value = o.riskLevel || '';
         opWs.getCell(r, 8).value = o.improvement || '';
-        opWs.getCell(r, 9).value = ((o.participantsSig as any[]) || []).map((p: any) => `${p.name}${p.signature ? '(서명)' : ''}`).join(', ');
+        opWs.getCell(r, 9).value = ((o.participantsSig as any[]) || []).map((p: any) => `${p.name}${(p.image || p.signature) ? '(서명)' : ''}`).join(', ');
         opWs.getCell(r, 10).value = o.remarks || '';
       });
 
@@ -12338,7 +12462,7 @@ ${JSON.stringify(toolResults, null, 2)}
           evWs.addImage(imgId, { tl: { col: 12.1, row: 2.2 } as any, ext: { width: 70, height: 32 } });
         } catch {}
       }
-      evWs.getRow(6).values = [null, '공정', '유해위험요인', '현재 안전조치', '위험성 수준', '개선대책', '담당부서', '담당자', '예정일', '완료일', '비고'];
+      evWs.getRow(6).values = [null, '공정', '유해위험요인', '현재 안전조치', '위험성 수준', '개선대책', '위험성(개선 후)', '담당부서', '담당자', '예정일', '완료일', '비고'];
       ev.forEach((e, i) => {
         const rr = 7 + i;
         evWs.getCell(rr, 2).value = e.workContent || '';
@@ -12346,12 +12470,17 @@ ${JSON.stringify(toolResults, null, 2)}
         evWs.getCell(rr, 4).value = e.currentAction || '';
         evWs.getCell(rr, 5).value = e.riskLevel || '';
         evWs.getCell(rr, 6).value = e.improvement || '';
-        evWs.getCell(rr, 7).value = (e as any).responsibleTeam?.name || '';
-        evWs.getCell(rr, 8).value = e.responsibleName || '';
-        evWs.getCell(rr, 9).value = e.scheduledDate ? new Date(e.scheduledDate).toLocaleDateString('ko-KR') : '';
-        evWs.getCell(rr, 10).value = e.completedDate ? new Date(e.completedDate).toLocaleDateString('ko-KR') : '';
-        evWs.getCell(rr, 11).value = e.remarks || '';
+        evWs.getCell(rr, 7).value = (e as any).postImprovementRiskLevel || '';
+        evWs.getCell(rr, 8).value = (e as any).responsibleTeam?.name || '';
+        evWs.getCell(rr, 9).value = e.responsibleName || '';
+        evWs.getCell(rr, 10).value = e.scheduledDate ? new Date(e.scheduledDate).toLocaleDateString('ko-KR') : '';
+        evWs.getCell(rr, 11).value = e.completedDate ? new Date(e.completedDate).toLocaleDateString('ko-KR') : '';
+        evWs.getCell(rr, 12).value = e.remarks || '';
       });
+      {
+        const sigs = sectionSigList(ra, 'eval', ev);
+        if (sigs.length) evWs.getCell(7 + ev.length + 1, 2).value = `참여자 서명: ${sigs.map((p: any) => p.name).join(', ')}`;
+      }
 
       // 5. 개선실행
       const im = ra.improvements;
@@ -12369,6 +12498,10 @@ ${JSON.stringify(toolResults, null, 2)}
         imWs.getCell(rr, 8).value = m.improvedDate ? new Date(m.improvedDate).toLocaleDateString('ko-KR') : '';
         imWs.getCell(rr, 9).value = m.remarks || '';
       });
+      {
+        const sigs = sectionSigList(ra, 'imp', im);
+        if (sigs.length) imWs.getCell(6 + im.length + 1, 2).value = `참여자 서명: ${sigs.map((p: any) => p.name).join(', ')}`;
+      }
 
       // 6. 피드백교육
       const fbAtt = (ra.feedbackEducation?.attendees as any[]) || [];

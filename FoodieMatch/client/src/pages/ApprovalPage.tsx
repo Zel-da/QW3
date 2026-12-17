@@ -946,7 +946,13 @@ export default function ApprovalPage() {
 
         {/* 대시보드 이동 (APPROVED) */}
         {isApproved && (
-          <div className="text-center">
+          <div className="flex justify-center gap-2 flex-wrap">
+            <Button
+              variant="outline"
+              onClick={() => window.open(`/monthly-approval-print/${approvalId}`, '_blank', 'noopener')}
+            >
+              <FileText className="h-4 w-4 mr-1.5" />결재 보고서 인쇄
+            </Button>
             <Button variant="outline" onClick={() => navigate('/')}>대시보드로 이동</Button>
           </div>
         )}

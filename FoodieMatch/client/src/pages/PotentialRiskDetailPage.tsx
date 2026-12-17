@@ -370,7 +370,7 @@ export default function PotentialRiskDetailPage() {
             </div>
             {canReply && (
               <div className="pt-2 flex justify-end">
-                <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
+                <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending || (isCompleted && improvementPhotos.length === 0 && !actionResult.trim())}>
                   <Save className="w-4 h-4 mr-1.5" />
                   {saveMutation.isPending ? '저장 중...' : '회신 저장'}
                 </Button>

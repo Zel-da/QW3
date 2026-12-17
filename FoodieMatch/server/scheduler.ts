@@ -239,7 +239,8 @@ export function scheduleApprovalReminders() {
           include: {
             approver: { select: { id: true, name: true, username: true, email: true } },
             requester: { select: { id: true, name: true, username: true } },
-            monthlyApproval: {
+            // 관계명은 monthlyReport (이전 monthlyApproval은 존재하지 않는 관계라 매 실행 Prisma 오류로 리마인더 미발송)
+            monthlyReport: {
               include: { team: { select: { name: true } } }
             },
           },
@@ -259,7 +260,7 @@ export function scheduleApprovalReminders() {
           if (sentEmails.has(req.approver.email)) continue;
           sentEmails.add(req.approver.email);
 
-          const teamName = req.monthlyApproval?.team?.name || '알 수 없음';
+          const teamName = (req.monthlyReport?.teamNameSnapshot || req.monthlyReport?.team?.name) || '알 수 없음';
           const daysSince = Math.floor((now.getTime() - new Date(req.requestedAt).getTime()) / (24 * 60 * 60 * 1000));
 
           await sendEmailByType(
@@ -270,8 +271,8 @@ export function scheduleApprovalReminders() {
               teamName,
               leaderName: req.approver.name || req.approver.username,
               requesterName: req.requester?.name || req.requester?.username || '',
-              year: String(req.monthlyApproval?.year || now.getFullYear()),
-              month: String(req.monthlyApproval?.month || now.getMonth() + 1),
+              year: String(req.monthlyReport?.year || now.getFullYear()),
+              month: String(req.monthlyReport?.month || now.getMonth() + 1),
               daysSinceDeadline: String(daysSince),
             }
           );

@@ -674,6 +674,25 @@ export async function ensureEmailConfigs() {
 </div>`,
       sendTiming: 'IMMEDIATE',
     },
+    {
+      emailType: 'RA_POST_IMPROVEMENT_REQUEST',
+      subject: '[위험성평가] {{TEAM_NAME}} 개선 후 재결재 요청',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #2563eb;">위험성평가 개선 후 재결재 요청</h2>
+  <p>{{APPROVER_NAME}}님, {{REQUESTER_NAME}}님이 {{TEAM_NAME}} ({{SITE}}) 위험성평가의 개선 완료 후 재결재를 요청했습니다.</p>
+  <p>안전관리 플랫폼 → 위험성평가에서 해당 평가를 열어 개선 결과를 확인하고 서명해 주세요.</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
+    {
+      emailType: 'RA_POST_IMPROVEMENT_APPROVED',
+      subject: '[위험성평가] 개선 후 재결재 승인 완료',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #16a34a;">개선 후 재결재 승인 완료</h2>
+  <p>{{AUTHOR_NAME}}님, 요청하신 위험성평가({{SITE}}) 개선 후 재결재를 {{APPROVER_NAME}}님이 승인했습니다.</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
   ];
 
   let created = 0;

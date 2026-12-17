@@ -63,7 +63,7 @@ export default function EducationMonitoringPage() {
   const { data, isLoading, isError: overviewError, refetch: refetchOverview } = useQuery<EducationOverviewData>({
     queryKey: ['education-overview'],
     queryFn: fetchEducationOverview,
-    enabled: !!currentUser && currentUser.role === 'ADMIN',
+    enabled: !!currentUser && (currentUser.role === 'ADMIN' || currentUser.role === 'SAFETY_TEAM'),
   });
 
   // Calculate user statistics

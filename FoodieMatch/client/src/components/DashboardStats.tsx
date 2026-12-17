@@ -37,7 +37,7 @@ const COLORS = {
 export function DashboardStats() {
   const { user } = useAuth();
   const showTbm = user?.role !== 'CONTRACTOR' && user?.role !== 'PENDING' && user?.role !== 'APPROVER';
-  const showInspection = user?.role === 'ADMIN' || user?.role === 'TEAM_LEADER' || user?.role === 'EXECUTIVE_LEADER';
+  const showInspection = user?.role === 'ADMIN' || user?.role === 'SAFETY_TEAM' || user?.role === 'TEAM_LEADER' || user?.role === 'EXECUTIVE_LEADER';
   const currentMonth = new Date().getMonth() + 1;
   const { data: stats, isLoading } = useQuery<DashboardStatsData>({
     queryKey: ["/api/dashboard/stats"],

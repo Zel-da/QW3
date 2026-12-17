@@ -7,7 +7,7 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
-import { ArrowLeft, X, ChevronLeft, ChevronRight, ZoomIn, MoreVertical, Pencil, Trash2, Eye, Users, ChevronDown, ChevronUp } from "lucide-react";
+import { ArrowLeft, X, ChevronLeft, ChevronRight, ZoomIn, MoreVertical, Pencil, Trash2, Users } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ImageViewer, ImageInfo } from "@/components/ImageViewer";
 import { NoticeReadersDialog } from "@/components/NoticeReadersDialog";
@@ -97,16 +97,6 @@ export default function NoticeDetailPage() {
   const [viewerInitialIndex, setViewerInitialIndex] = useState(0);
   const [showReaders, setShowReaders] = useState(false);
 
-  // 조회자 목록 (작성자/ADMIN용)
-  const { data: readersData } = useQuery({
-    queryKey: ['/api/notices', noticeId, 'readers'],
-    queryFn: async () => {
-      const resp = await fetch(`/api/notices/${noticeId}/readers`, { credentials: 'include' });
-      if (!resp.ok) return null;
-      return resp.json();
-    },
-    enabled: showReaders && !!noticeId,
-  });
 
   // 댓글 작성 자동 임시저장
   const autoSaveKey = `comment_draft_${noticeId}`;
@@ -270,6 +260,8 @@ export default function NoticeDetailPage() {
       // 공지사항 목록과 대시보드 통계 업데이트
       queryClient.invalidateQueries({ queryKey: ['/api/notices'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
+      queryClient.invalidateQueries({ queryKey: ['latest-notice'] });
+      queryClient.invalidateQueries({ queryKey: ['notice-readers'] });
     }
   });
 

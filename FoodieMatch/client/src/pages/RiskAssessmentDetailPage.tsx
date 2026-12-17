@@ -168,7 +168,11 @@ export default function RiskAssessmentDetailPage() {
     );
   }
 
-  const isReadOnly = ra.status === 'APPROVED';
+  // 서버 assertEditableRA와 동일 기준: 작성자·소속 팀·팀장·결재자·ADMIN·SAFETY_TEAM만 편집, 승인완료·결재대기 중엔 잠금
+  const canEdit = user?.role === 'ADMIN' || user?.role === 'SAFETY_TEAM'
+    || ra.authorId === user?.id || (user?.teamId != null && ra.teamId === user.teamId)
+    || ra.team?.leaderId === user?.id || ra.team?.approverId === user?.id;
+  const isReadOnly = ra.status === 'APPROVED' || ra.status === 'SUBMITTED' || !canEdit;
   const isApprover = user?.role === 'ADMIN' || ra.team?.approverId === user?.id;
   const canDelete = user?.role === 'ADMIN' || user?.role === 'SAFETY_TEAM';
 
@@ -214,6 +218,8 @@ export default function RiskAssessmentDetailPage() {
               {ra.status === 'SUBMITTED' && <span className="inline-flex items-center gap-1 text-xs text-blue-700 bg-blue-100 px-2 py-0.5 rounded-full">결재 대기</span>}
               {ra.status === 'DRAFT' && <span className="inline-flex items-center gap-1 text-xs text-slate-700 bg-slate-100 px-2 py-0.5 rounded-full">작성중</span>}
               {ra.status === 'REJECTED' && <span className="inline-flex items-center gap-1 text-xs text-red-700 bg-red-100 px-2 py-0.5 rounded-full">반려</span>}
+              {ra.status === 'REVISING' && <span className="inline-flex items-center gap-1 text-xs text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">재수정</span>}
+              {!canEdit && <span className="inline-flex items-center gap-1 text-xs text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full">읽기 전용</span>}
             </CardTitle>
             <CardDescription>
               평가일: {ra.evaluatedAt ? new Date(ra.evaluatedAt).toLocaleDateString('ko-KR') : '-'}
@@ -225,7 +231,10 @@ export default function RiskAssessmentDetailPage() {
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <SubmitApproveBar ra={ra} isApprover={isApprover} userName={user?.name || user?.username || '사용자'} />
+              <div className="space-y-3">
+                <SubmitApproveBar ra={ra} isApprover={isApprover} canEdit={canEdit} userName={user?.name || user?.username || '사용자'} />
+                {!isReadOnly && <ImportFromPrevious ra={ra} />}
+              </div>
               <ProcessManagerPanel
                 teamId={ra.teamId}
                 teamName={ra.team?.name}
@@ -247,10 +256,10 @@ export default function RiskAssessmentDetailPage() {
             <TabsTrigger value="feedback">6. 피드백교육</TabsTrigger>
           </TabsList>
           <TabsContent value="pre"><SectionEducation raId={id!} data={ra.preEducation} teamMembers={teamMembers} readOnly={isReadOnly} endpoint="pre-education" title="사전교육" /></TabsContent>
-          <TabsContent value="opinion"><SectionWorkerOpinions raId={id!} data={ra.workerOpinions || []} processes={processes} readOnly={isReadOnly} /></TabsContent>
+          <TabsContent value="opinion"><SectionWorkerOpinions raId={id!} savedSigs={ra.sectionSignatures?.opinion} data={ra.workerOpinions || []} processes={processes} readOnly={isReadOnly} /></TabsContent>
           <TabsContent value="info"><SectionSafetyInfos raId={id!} infos={ra.safetyInfos || []} processes={processes} readOnly={isReadOnly} /></TabsContent>
-          <TabsContent value="eval"><SectionEvaluations raId={id!} data={ra.evaluations || []} teams={teams} processes={processes} raSite={ra.site} raTeamId={ra.teamId} readOnly={isReadOnly} /></TabsContent>
-          <TabsContent value="imp"><SectionImprovements raId={id!} data={ra.improvements || []} evaluations={ra.evaluations || []} teams={teams} processes={processes} raSite={ra.site} raTeamId={ra.teamId} readOnly={isReadOnly} /></TabsContent>
+          <TabsContent value="eval"><SectionEvaluations raId={id!} savedSigs={ra.sectionSignatures?.eval} data={ra.evaluations || []} teams={teams} processes={processes} raSite={ra.site} raTeamId={ra.teamId} readOnly={isReadOnly} /></TabsContent>
+          <TabsContent value="imp"><SectionImprovements raId={id!} savedSigs={ra.sectionSignatures?.imp} data={ra.improvements || []} evaluations={ra.evaluations || []} teams={teams} processes={processes} raSite={ra.site} raTeamId={ra.teamId} readOnly={isReadOnly} /></TabsContent>
           <TabsContent value="feedback"><SectionEducation raId={id!} data={ra.feedbackEducation} teamMembers={teamMembers} readOnly={isReadOnly} endpoint="feedback-education" title="피드백교육" /></TabsContent>
         </Tabs>
       </main>
@@ -258,7 +267,7 @@ export default function RiskAssessmentDetailPage() {
   );
 }
 
-function SubmitApproveBar({ ra, isApprover, userName }: { ra: any; isApprover: boolean; userName: string }) {
+function SubmitApproveBar({ ra, isApprover, canEdit, userName }: { ra: any; isApprover: boolean; canEdit: boolean; userName: string }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [sig, setSig] = useState('');       // base64 PNG
@@ -292,9 +301,12 @@ function SubmitApproveBar({ ra, isApprover, userName }: { ra: any; isApprover: b
     </div>
   );
 
-  if (ra.status === 'DRAFT' || ra.status === 'REJECTED') {
+  if ((ra.status === 'DRAFT' || ra.status === 'REJECTED' || ra.status === 'REVISING') && canEdit) {
     return (
       <>
+        {ra.status === 'REVISING' && (
+          <p className="text-sm text-amber-700 mb-2">재수정 중 — 섹션 수정 후 다시 서명·제출하면 새 버전으로 결재 요청됩니다.</p>
+        )}
         <div className="flex gap-3 flex-wrap items-center">
           {SignatureBox}
           <Button onClick={() => submitMut.mutate()} disabled={submitMut.isPending || !sig}>
@@ -329,9 +341,72 @@ function SubmitApproveBar({ ra, isApprover, userName }: { ra: any; isApprover: b
     );
   }
   if (ra.status === 'SUBMITTED') return <div className="text-sm text-muted-foreground">결재자 승인 대기 중입니다</div>;
-  if (ra.status === 'REVISING') return <div className="text-sm text-amber-700">재수정 중 — 섹션 편집 후 다시 제출하세요 (REVISING)</div>;
+  if (ra.status === 'REVISING') return <div className="text-sm text-amber-700">재수정 중입니다 (작성자·소속 팀만 제출 가능)</div>;
   if (ra.status === 'APPROVED') return <PostImprovementBar ra={ra} isApprover={isApprover} userName={userName} />;
   return null;
+}
+
+/**
+ * B8. 이전 평가 불러오기 — 같은 팀의 다른 평가에서 2~6번 섹션 내용을 복사 (사진·서명·완료일은 제외)
+ */
+function ImportFromPrevious({ ra }: { ra: any }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const confirm = useConfirm();
+  const [sourceId, setSourceId] = useState('');
+  const { data: list = [] } = useQuery<any[]>({
+    queryKey: ['risk-assessments', 'import-sources', ra.teamId],
+    queryFn: async () => {
+      const res = await fetch(`/api/risk-assessments?teamId=${ra.teamId}`, { credentials: 'include' });
+      if (!res.ok) return [];
+      return res.json();
+    },
+  });
+  const sources = list.filter((x: any) => x.id !== ra.id);
+  const importMut = useMutation({
+    mutationFn: async () => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/import-from`, { sourceId })).json(),
+    onSuccess: (r: any) => {
+      const c = r?.copied || {};
+      toast({ title: '불러오기 완료', description: `의견 ${c.workerOpinions ?? 0} · 정보 ${c.safetyInfos ?? 0} · 평가 ${c.evaluations ?? 0} · 개선 ${c.improvements ?? 0}건` });
+      setSourceId('');
+      qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] });
+      qc.invalidateQueries({ queryKey: ['/api/risk-assessments', ra.id] });
+    },
+    onError: (e: any) => toast({ title: '불러오기 실패', description: e.message, variant: 'destructive' }),
+  });
+  if (sources.length === 0) return null;
+  return (
+    <div className="flex gap-2 flex-wrap items-center border rounded-md p-2 bg-slate-50/60">
+      <span className="text-sm font-medium">이전 평가 불러오기</span>
+      <Select value={sourceId} onValueChange={setSourceId}>
+        <SelectTrigger className="w-[240px] h-8"><SelectValue placeholder="불러올 평가 선택" /></SelectTrigger>
+        <SelectContent>
+          {sources.map((x: any) => (
+            <SelectItem key={x.id} value={x.id}>
+              {(x.evaluatedAt || x.createdAt) ? new Date(x.evaluatedAt || x.createdAt).toLocaleDateString('ko-KR') : '-'}
+              {x.process?.name ? ` · ${x.process.name}` : ''} · 평가 {x._count?.evaluations ?? 0}건
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={!sourceId || importMut.isPending}
+        onClick={async () => {
+          const ok = await confirm({
+            title: '이전 평가 불러오기',
+            description: '현재 평가의 2~6번 섹션 내용이 선택한 평가 내용으로 모두 교체됩니다.\n(사진·서명·완료일·조치결과는 복사되지 않습니다)\n\n계속할까요?',
+            confirmText: '불러오기',
+            destructive: true,
+          });
+          if (ok) importMut.mutate();
+        }}
+      >
+        {importMut.isPending ? '불러오는 중...' : '불러오기'}
+      </Button>
+    </div>
+  );
 }
 
 /**
@@ -783,25 +858,26 @@ function SectionEducation({ raId, data, teamMembers, readOnly, endpoint, title }
 }
 
 // ───────── 2. 의견·토론 ─────────
-function SectionWorkerOpinions({ raId, data, processes, readOnly }: { raId: string; data: any[]; processes: Array<{ id: number; name: string }>; readOnly: boolean }) {
+function SectionWorkerOpinions({ raId, data, processes, readOnly, savedSigs }: { raId: string; savedSigs?: any[]; data: any[]; processes: Array<{ id: number; name: string }>; readOnly: boolean }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [items, setItems] = useState<any[]>([]);
   const [sectionSigs, setSectionSigs] = useState<any[]>([]);
   useEffect(() => {
     setItems(data || []);
+    // 섹션 서명은 평가 단위로 저장(sectionSignatures) — 행이 0개여도 유지. 구버전 데이터는 첫 행 서명으로 대체
     const firstSig = (data || []).find((d: any) => Array.isArray(d.participantsSig) && d.participantsSig.length > 0)?.participantsSig;
-    setSectionSigs(Array.isArray(firstSig) ? firstSig : []);
-  }, [data]);
+    setSectionSigs(Array.isArray(savedSigs) ? savedSigs : Array.isArray(firstSig) ? firstSig : []);
+  }, [data, savedSigs]);
 
   // B5: 섹션 참여자 서명을 모든 items에 복제해서 저장
   const itemsWithSigs = items.map(it => ({ ...it, participantsSig: sectionSigs }));
   const saveMut = useMutation({
-    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/worker-opinions`, { items: itemsWithSigs })).json(),
+    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/worker-opinions`, { items: itemsWithSigs, sectionSignatures: sectionSigs })).json(),
     onSuccess: () => { toast({ title: '저장 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', raId] }); },
     onError: (e: any) => toast({ title: '저장 실패', description: e.message, variant: 'destructive' }),
   });
-  const autoSave = useAutoSave({ items: itemsWithSigs, sectionSigs }, () => apiRequest('PUT', `/api/risk-assessments/${raId}/worker-opinions`, { items: itemsWithSigs }), { enabled: !readOnly });
+  const autoSave = useAutoSave({ items: itemsWithSigs, sectionSigs }, () => apiRequest('PUT', `/api/risk-assessments/${raId}/worker-opinions`, { items: itemsWithSigs, sectionSignatures: sectionSigs }), { enabled: !readOnly });
 
   const update = (i: number, k: string, v: any) => setItems(items.map((x, idx) => idx === i ? { ...x, [k]: v } : x));
   const updateProcess = (i: number, pid: string) => {
@@ -1255,7 +1331,7 @@ function SectionSafetyInfo({ raId, infoId, data, processes, readOnly, onTitleCha
 }
 
 // ───────── 4. 위험성평가 ─────────
-function SectionEvaluations({ raId, data, teams, processes, raSite, raTeamId, readOnly }: { raId: string; data: any[]; teams: any[]; processes: Array<{ id: number; name: string }>; raSite?: string; raTeamId?: number; readOnly: boolean }) {
+function SectionEvaluations({ raId, data, teams, processes, raSite, raTeamId, readOnly, savedSigs }: { raId: string; savedSigs?: any[]; data: any[]; teams: any[]; processes: Array<{ id: number; name: string }>; raSite?: string; raTeamId?: number; readOnly: boolean }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [items, setItems] = useState<any[]>([]);
@@ -1263,18 +1339,19 @@ function SectionEvaluations({ raId, data, teams, processes, raSite, raTeamId, re
   const [sectionSigs, setSectionSigs] = useState<any[]>([]);
   useEffect(() => {
     setItems(data || []);
+    // 섹션 서명은 평가 단위로 저장(sectionSignatures) — 행이 0개여도 유지. 구버전 데이터는 첫 행 서명으로 대체
     const firstSig = (data || []).find((d: any) => Array.isArray(d.participantsSig) && d.participantsSig.length > 0)?.participantsSig;
-    setSectionSigs(Array.isArray(firstSig) ? firstSig : []);
-  }, [data]);
+    setSectionSigs(Array.isArray(savedSigs) ? savedSigs : Array.isArray(firstSig) ? firstSig : []);
+  }, [data, savedSigs]);
 
   // 저장 전 모든 items의 participantsSig를 sectionSigs로 동기화
   const itemsWithSigs = items.map(it => ({ ...it, participantsSig: sectionSigs }));
   const saveMut = useMutation({
-    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/evaluations`, { items: itemsWithSigs })).json(),
+    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/evaluations`, { items: itemsWithSigs, sectionSignatures: sectionSigs })).json(),
     onSuccess: () => { toast({ title: '저장 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', raId] }); },
     onError: (e: any) => toast({ title: '저장 실패', description: e.message, variant: 'destructive' }),
   });
-  const autoSave = useAutoSave({ items: itemsWithSigs, sectionSigs }, () => apiRequest('PUT', `/api/risk-assessments/${raId}/evaluations`, { items: itemsWithSigs }), { enabled: !readOnly });
+  const autoSave = useAutoSave({ items: itemsWithSigs, sectionSigs }, () => apiRequest('PUT', `/api/risk-assessments/${raId}/evaluations`, { items: itemsWithSigs, sectionSignatures: sectionSigs }), { enabled: !readOnly });
 
   const update = (i: number, k: string, v: any) => setItems(items.map((x, idx) => idx === i ? { ...x, [k]: v } : x));
   const updateProcess = (i: number, pid: string) => {
@@ -1384,24 +1461,25 @@ function SectionEvaluations({ raId, data, teams, processes, raSite, raTeamId, re
 }
 
 // ───────── 5. 개선실행 ─────────
-function SectionImprovements({ raId, data, evaluations, teams, processes, raSite, raTeamId, readOnly }: { raId: string; data: any[]; evaluations: any[]; teams: any[]; processes: Array<{ id: number; name: string }>; raSite?: string; raTeamId?: number; readOnly: boolean }) {
+function SectionImprovements({ raId, data, evaluations, teams, processes, raSite, raTeamId, readOnly, savedSigs }: { raId: string; savedSigs?: any[]; data: any[]; evaluations: any[]; teams: any[]; processes: Array<{ id: number; name: string }>; raSite?: string; raTeamId?: number; readOnly: boolean }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [items, setItems] = useState<any[]>([]);
   const [sectionSigs, setSectionSigs] = useState<any[]>([]);
   useEffect(() => {
     setItems(data || []);
+    // 섹션 서명은 평가 단위로 저장(sectionSignatures) — 행이 0개여도 유지. 구버전 데이터는 첫 행 서명으로 대체
     const firstSig = (data || []).find((d: any) => Array.isArray(d.participantsSig) && d.participantsSig.length > 0)?.participantsSig;
-    setSectionSigs(Array.isArray(firstSig) ? firstSig : []);
-  }, [data]);
+    setSectionSigs(Array.isArray(savedSigs) ? savedSigs : Array.isArray(firstSig) ? firstSig : []);
+  }, [data, savedSigs]);
 
   const itemsWithSigs = items.map(it => ({ ...it, participantsSig: sectionSigs }));
   const saveMut = useMutation({
-    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/improvements`, { items: itemsWithSigs })).json(),
+    mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/improvements`, { items: itemsWithSigs, sectionSignatures: sectionSigs })).json(),
     onSuccess: () => { toast({ title: '저장 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', raId] }); },
     onError: (e: any) => toast({ title: '저장 실패', description: e.message, variant: 'destructive' }),
   });
-  const autoSave = useAutoSave({ items: itemsWithSigs, sectionSigs }, () => apiRequest('PUT', `/api/risk-assessments/${raId}/improvements`, { items: itemsWithSigs }), { enabled: !readOnly });
+  const autoSave = useAutoSave({ items: itemsWithSigs, sectionSigs }, () => apiRequest('PUT', `/api/risk-assessments/${raId}/improvements`, { items: itemsWithSigs, sectionSignatures: sectionSigs }), { enabled: !readOnly });
 
   const update = (i: number, k: string, v: any) => setItems(items.map((x, idx) => idx === i ? { ...x, [k]: v } : x));
   const updateProcess = (i: number, pid: string) => {
