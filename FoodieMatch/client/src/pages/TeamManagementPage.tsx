@@ -851,12 +851,14 @@ export default function TeamManagementPage() {
                 <Label>결재자 선택 (이름·아이디·역할로 검색)</Label>
                 {(() => {
                   const eligibleApprovers = allUsers.filter(user =>
-                    user.role === 'ADMIN' || user.role === 'TEAM_LEADER' ||
-                    user.role === 'APPROVER' || user.role === 'EXECUTIVE_LEADER'
+                    user.role === 'ADMIN' || user.role === 'SAFETY_TEAM' ||
+                    user.role === 'TEAM_LEADER' || user.role === 'APPROVER' ||
+                    user.role === 'EXECUTIVE_LEADER'
                   );
 
                   const roleLabelOf = (role: string) => {
                     if (role === 'ADMIN') return '관리자';
+                    if (role === 'SAFETY_TEAM') return '안전팀';
                     if (role === 'TEAM_LEADER') return '팀장';
                     if (role === 'EXECUTIVE_LEADER') return '임원팀장';
                     if (role === 'APPROVER') return '임원';

@@ -50,6 +50,7 @@ export type Site = typeof SITES[number];
 // 권한 한글 레이블
 export const ROLE_LABELS = {
   ADMIN: '총관리자',
+  SAFETY_TEAM: '안전팀',
   TEAM_LEADER: '팀장',
   EXECUTIVE_LEADER: '임원팀장',
   APPROVER: '임원',

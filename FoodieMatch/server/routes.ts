@@ -1732,8 +1732,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           });
         }
 
-        // 결재자는 ADMIN, TEAM_LEADER, EXECUTIVE_LEADER, APPROVER, EXECUTIVE 역할 가능
-        const allowedRoles = ['ADMIN', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'APPROVER', 'EXECUTIVE'];
+        // 결재자는 ADMIN, SAFETY_TEAM, TEAM_LEADER, EXECUTIVE_LEADER, APPROVER, EXECUTIVE 역할 가능
+        const allowedRoles = ['ADMIN', 'SAFETY_TEAM', 'TEAM_LEADER', 'EXECUTIVE_LEADER', 'APPROVER', 'EXECUTIVE'];
         if (!allowedRoles.includes(user.role)) {
           return res.status(403).json({
             message: "결재자는 관리자, 팀장, 임원팀장, 또는 결재자 역할을 가진 사용자만 지정할 수 있습니다.",

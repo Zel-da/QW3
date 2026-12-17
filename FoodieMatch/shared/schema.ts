@@ -3,6 +3,7 @@ import { z } from 'zod';
 // Enum for User Roles, matching prisma/schema.prisma
 export enum Role {
   ADMIN = 'ADMIN',
+  SAFETY_TEAM = 'SAFETY_TEAM',        // 안전팀 (자료실·잠재위험·위험성평가·교육모니터링 전담)
   TEAM_LEADER = 'TEAM_LEADER',        // 라인/팀 관리자
   APPROVER = 'APPROVER',              // 임원/결재자
   EXECUTIVE_LEADER = 'EXECUTIVE_LEADER',  // 임원+팀장 (TBM 작성 + 결재 승인)
