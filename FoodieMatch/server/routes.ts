@@ -19,6 +19,29 @@ import rateLimit from "express-rate-limit";
 // R2 Storage for cloud deployment
 import { uploadToStorage, isR2Enabled, getStorageMode, updateR2ContentType, resolveMimeType } from "./r2Storage";
 import { SAFE_USER_SELECT } from "./lib/safeUserSelect";
+import { z } from "zod";
+
+// ========== Zod 공용 검증 스키마 (M1 Zod 검증 라우트 확대) ==========
+const PotentialRiskCreateSchema = z.object({
+  site: z.enum(['아산', '화성']),
+  discoveredAt: z.string(),
+  location: z.string().min(1).max(200),
+  discoveredBy: z.string().max(100).optional().nullable(),
+  riskDescription: z.string().min(1).max(5000),
+  assignedTeamId: z.coerce.number().int().positive(),
+  sitePhotos: z.array(z.string()).optional().default([]),
+});
+const NoticeCreateSchema = z.object({
+  title: z.string().min(1).max(500),
+  content: z.string().min(1).max(50000),
+  category: z.string().max(50).optional().default('GENERAL'),
+  imageUrl: z.string().max(2000).optional().nullable(),
+  attachmentUrl: z.string().max(2000).optional().nullable(),
+  attachmentName: z.string().max(500).optional().nullable(),
+  videoUrl: z.string().max(2000).optional().nullable(),
+  videoType: z.string().max(20).optional().nullable(),
+  attachments: z.array(z.any()).optional(),
+});
 // Google Gemini AI
 import { GoogleGenAI, Type } from "@google/genai";
 import { chatbotTools, executeTool } from "./chatbotFunctions";
@@ -11303,10 +11326,12 @@ ${JSON.stringify(toolResults, null, 2)}
     try {
       const user = req.session.user!;
       if (!canCreatePotentialRisk(user.role)) return res.status(403).json({ message: '안전팀/ADMIN만 등록 가능합니다' });
-      const { site, discoveredAt, location, discoveredBy, riskDescription, sitePhotos, assignedTeamId } = req.body;
-      if (!site || !discoveredAt || !location || !riskDescription || !assignedTeamId) {
-        return res.status(400).json({ message: '필수 항목 누락 (site, discoveredAt, location, riskDescription, assignedTeamId)' });
+      // Zod 검증 (M1)
+      const parsed = PotentialRiskCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: '입력 검증 실패', errors: parsed.error.flatten().fieldErrors });
       }
+      const { site, discoveredAt, location, discoveredBy, riskDescription, sitePhotos, assignedTeamId } = parsed.data;
       const risk = await prisma.potentialRisk.create({
         data: {
           site,
@@ -11315,7 +11340,7 @@ ${JSON.stringify(toolResults, null, 2)}
           discoveredBy: discoveredBy || null,
           riskDescription,
           sitePhotos: sitePhotos || [],
-          assignedTeamId: parseInt(assignedTeamId),
+          assignedTeamId,
           createdById: user.id,
           status: 'PENDING',
         },
@@ -12036,6 +12061,58 @@ ${JSON.stringify(toolResults, null, 2)}
     } catch (error) {
       console.error('Failed to reopen:', error);
       res.status(500).json({ message: '재수정 모드 전환 실패' });
+    }
+  });
+
+  // B7. 개선 후 재결재 요청 — 작성자가 개선 완료 후 추가 결재 요청
+  app.post("/api/risk-assessments/:id/request-post-improvement-approval", requireAuth, async (req, res) => {
+    try {
+      const ra = await prisma.riskAssessment.findUnique({
+        where: { id: req.params.id }, select: { status: true, teamId: true },
+      });
+      if (!ra) return res.status(404).json({ message: '평가를 찾을 수 없습니다' });
+      if (ra.status !== 'APPROVED') {
+        return res.status(400).json({ message: '최초 결재가 승인 완료된 평가만 개선 후 재결재 요청 가능합니다.' });
+      }
+      const updated = await prisma.riskAssessment.update({
+        where: { id: req.params.id },
+        data: { postImprovementStatus: 'PENDING' },
+      });
+      res.json(updated);
+    } catch (error) {
+      console.error('Failed to request post-improvement approval:', error);
+      res.status(500).json({ message: '개선 후 재결재 요청 실패' });
+    }
+  });
+
+  // B7. 개선 후 재결재 승인
+  app.post("/api/risk-assessments/:id/approve-post-improvement", requireAuth, async (req, res) => {
+    try {
+      const user = req.session.user!;
+      const { signature } = req.body;
+      const ra = await prisma.riskAssessment.findUnique({
+        where: { id: req.params.id },
+        include: { team: { select: { approverId: true } } },
+      });
+      if (!ra) return res.status(404).json({ message: '평가를 찾을 수 없습니다' });
+      if (ra.postImprovementStatus !== 'PENDING') {
+        return res.status(400).json({ message: '개선 후 재결재 대기 상태가 아닙니다.' });
+      }
+      if (user.role !== 'ADMIN' && ra.team.approverId !== user.id) {
+        return res.status(403).json({ message: '결재 권한이 없습니다 (팀 결재자만 가능)' });
+      }
+      const updated = await prisma.riskAssessment.update({
+        where: { id: req.params.id },
+        data: {
+          postImprovementStatus: 'APPROVED',
+          postImprovementApproverSig: signature || null,
+          postImprovementApprovedAt: new Date(),
+        },
+      });
+      res.json(updated);
+    } catch (error) {
+      console.error('Failed to approve post-improvement:', error);
+      res.status(500).json({ message: '개선 후 재결재 승인 실패' });
     }
   });
 

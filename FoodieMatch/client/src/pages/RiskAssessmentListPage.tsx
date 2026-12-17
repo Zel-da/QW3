@@ -24,6 +24,9 @@ export default function RiskAssessmentListPage() {
   const [, navigate] = useLocation();
   const [site, setSite] = useState<string>(user?.site || '아산');
   const [teamId, setTeamId] = useState<string>('');
+  const currentYear = new Date().getFullYear();
+  const [yearFilter, setYearFilter] = useState<string>(String(currentYear));
+  const [halfFilter, setHalfFilter] = useState<string>('all');  // 'all' | 'h1' | 'h2'
   const canDelete = user?.role === 'ADMIN' || user?.role === 'SAFETY_TEAM';
 
   const { data: teams = [] } = useQuery<Array<{ id: number; name: string; site: string }>>({
@@ -80,6 +83,19 @@ export default function RiskAssessmentListPage() {
 
   const siteTeams = useMemo(() => teams.filter(t => t.site === site), [teams, site]);
 
+  // 연도·반기 필터 — evaluatedAt 또는 createdAt 기준
+  const filteredAssessments = useMemo(() => {
+    return assessments.filter((a: any) => {
+      const dateStr = a.evaluatedAt || a.createdAt;
+      if (!dateStr) return true;
+      const d = new Date(dateStr);
+      if (yearFilter !== 'all' && d.getFullYear() !== parseInt(yearFilter)) return false;
+      if (halfFilter === 'h1' && d.getMonth() > 5) return false;
+      if (halfFilter === 'h2' && d.getMonth() < 6) return false;
+      return true;
+    });
+  }, [assessments, yearFilter, halfFilter]);
+
   return (
     <div className="min-h-screen bg-background">
       <Header />
@@ -96,17 +112,41 @@ export default function RiskAssessmentListPage() {
 
         <Card className="mb-4">
           <CardHeader>
-            <CardTitle className="text-base">사업장 · 부서 선택</CardTitle>
+            <CardTitle className="text-base">공장 → 연도 → 반기 → 부서</CardTitle>
+            <CardDescription>폴더식 네비게이션 — 선택한 범위의 평가만 아래 목록에 표시됩니다</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-3 items-end">
               <div>
-                <Label>사업장</Label>
+                <Label>공장</Label>
                 <Select value={site} onValueChange={v => { setSite(v); setTeamId(''); }}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="아산">아산</SelectItem>
-                    <SelectItem value="화성">화성</SelectItem>
+                    <SelectItem value="아산">아산공장</SelectItem>
+                    <SelectItem value="화성">화성공장</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>연도</Label>
+                <Select value={yearFilter} onValueChange={setYearFilter}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {Array.from({ length: 5 }, (_, i) => currentYear - 2 + i).map(y => (
+                      <SelectItem key={y} value={String(y)}>{y}년</SelectItem>
+                    ))}
+                    <SelectItem value="all">전체 연도</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>반기</Label>
+                <Select value={halfFilter} onValueChange={setHalfFilter}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">전체</SelectItem>
+                    <SelectItem value="h1">상반기 (1~6월)</SelectItem>
+                    <SelectItem value="h2">하반기 (7~12월)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -135,7 +175,7 @@ export default function RiskAssessmentListPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">평가 목록 ({assessments.length})</CardTitle>
+            <CardTitle className="text-base">평가 목록 ({filteredAssessments.length}/{assessments.length})</CardTitle>
             <CardDescription>클릭하면 편집 화면으로 이동합니다</CardDescription>
           </CardHeader>
           <CardContent className="p-0">
@@ -153,7 +193,7 @@ export default function RiskAssessmentListPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {assessments.map(a => (
+                  {filteredAssessments.map(a => (
                     <TableRow key={a.id} className="cursor-pointer hover:bg-accent/50"
                       onClick={() => navigate(`/risk-assessments/${a.id}`)}>
                       <TableCell>
@@ -218,7 +258,7 @@ export default function RiskAssessmentListPage() {
                       )}
                     </TableRow>
                   ))}
-                  {assessments.length === 0 && (
+                  {filteredAssessments.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={canDelete ? 7 : 6} className="text-center text-muted-foreground py-10">평가가 없습니다</TableCell>
                     </TableRow>

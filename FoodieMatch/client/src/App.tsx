@@ -40,6 +40,7 @@ const CourseContent = lazy(() => import("@/pages/course-content"));
 const AssessmentPage = lazy(() => import("@/pages/assessment"));
 const MyCertificatesPage = lazy(() => import("./pages/MyCertificatesPage"));
 const CertificatePrintPage = lazy(() => import("./pages/CertificatePrintPage"));
+const MonthlyReportPrintPage = lazy(() => import("./pages/MonthlyReportPrintPage"));
 
 // 공지사항 관련
 const NoticeDetailPage = lazy(() => import("@/pages/NoticeDetailPage"));
@@ -221,6 +222,11 @@ function App() {
               <Route path="/certificate-print/:certNumber">
                 <ProtectedRoute roles={ACTIVE_ROLES}>
                   <CertificatePrintPage />
+                </ProtectedRoute>
+              </Route>
+              <Route path="/monthly-approval-print/:approvalId">
+                <ProtectedRoute roles={ACTIVE_ROLES}>
+                  <MonthlyReportPrintPage />
                 </ProtectedRoute>
               </Route>
               <Route path="/more">

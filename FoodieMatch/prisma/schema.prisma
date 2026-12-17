@@ -874,6 +874,10 @@ model RiskAssessment {
   submittedAt       DateTime?
   approvedAt        DateTime?
   rejectionReason   String?
+  // B7: 결재 라인 분리 — 최초 결재 완료 후 개선 조치 완료되면 2차 결재(개선 후 재결재)
+  postImprovementStatus     String?      // null · PENDING · APPROVED · REJECTED
+  postImprovementApproverSig String?     // 개선 후 결재자 서명 base64
+  postImprovementApprovedAt DateTime?
   createdAt         DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
   team              Team                 @relation("RiskAssessmentTeam", fields: [teamId], references: [id])
