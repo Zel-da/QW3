@@ -23,6 +23,7 @@ import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 // R2 Storage for cloud deployment
 import { uploadToStorage, isR2Enabled, getStorageMode, updateR2ContentType, resolveMimeType, getR2SignedUrl, readStoredFile, deleteFromStorage, r2KeyFromUrl } from "./r2Storage";
 import { SAFE_USER_SELECT } from "./lib/safeUserSelect";
+import { appLink } from "./lib/appUrl";
 import { z } from "zod";
 
 // ========== Zod 공용 검증 스키마 (M1 Zod 검증 라우트 확대) ==========
@@ -766,7 +767,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (sendEmail && user.email) {
         try {
           const { sendEmailByType } = await import('./simpleEmailService');
-          const baseUrl = process.env.BASE_URL || `http://localhost:${process.env.PORT || 5001}`;
+          const baseUrl = appLink('').replace(/\/$/, '');  // 운영 주소 (localhost 링크 방지)
           await sendEmailByType('PASSWORD_RESET', user.email, userId, {
             USER_NAME: user.name || user.username,
             TEMP_PASSWORD: tempPassword,
@@ -832,7 +833,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         const { sendEmailByType } = await import('./simpleEmailService');
         // 링크 주소는 서버 설정(BASE_URL)으로만 — 요청 Origin 헤더를 쓰면 공격자 사이트로 재설정 링크를 보낼 수 있음
-        const resetUrl = `${process.env.BASE_URL || `${req.protocol}://${req.get('host')}`}/reset-password/${token}`;
+        const resetUrl = appLink(`/reset-password/${token}`);
         const emailResult = await sendEmailByType('PASSWORD_RESET_LINK', user.email, user.id, {
           USER_NAME: user.name || user.username,
           RESET_URL: resetUrl,
@@ -958,7 +959,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // 등록 여부와 무관하게 같은 응답 (이메일 등록 여부·아이디 일부가 노출되던 문제)
       // 아이디는 화면에 표시하지 않고 등록된 메일로만 발송 (백그라운드)
       if (user) {
-        const loginUrl = `${process.env.BASE_URL || `${req.protocol}://${req.get('host')}`}/login`;
+        const loginUrl = appLink('/login');
         import('./simpleEmailService').then(({ sendEmailByType }) =>
           sendEmailByType('FIND_USERNAME', email, user.id, {
             USER_NAME: user.name || '회원',
@@ -2983,7 +2984,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // 결재 요청 이메일 발송 (DB 템플릿 사용)
       if (approvalRequest.approver?.email) {
         try {
-          const baseUrl = process.env.BASE_URL || `http://localhost:${process.env.PORT || 5001}`;
+          const baseUrl = appLink('').replace(/\/$/, '');  // 운영 주소 (localhost 링크 방지)
           const approvalUrl = `${baseUrl}/approval/${approvalRequest.id}`;
 
           const { sendEmailByType } = await import('./simpleEmailService');
@@ -3181,6 +3182,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         try {
           const { sendEmailByType } = await import('./simpleEmailService');
           void sendEmailByType('APPROVAL_APPROVED', updated.requester.email, updated.requesterId, {
+            LINK_URL: appLink(`/approval/${updated.id}`),  // 메일에서 해당 화면으로 바로 이동
             REQUESTER_NAME: updated.requester.name || updated.requester.username,
             APPROVER_NAME: updated.approver.name || updated.approver.username,
             TEAM_NAME: updated.monthlyReport.team.name,
@@ -3258,6 +3260,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         try {
           const { sendEmailByType } = await import('./simpleEmailService');
           void sendEmailByType('APPROVAL_REJECTED', updated.requester.email, updated.requesterId, {
+            LINK_URL: appLink(`/approval/${updated.id}`),  // 메일에서 해당 화면으로 바로 이동
             REQUESTER_NAME: updated.requester.name || updated.requester.username,
             APPROVER_NAME: updated.approver.name || updated.approver.username,
             TEAM_NAME: updated.monthlyReport.team.name,
@@ -3342,6 +3345,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         try {
           const { sendEmailByType } = await import('./simpleEmailService');
           void sendEmailByType('APPROVAL_WITHDRAWN', updated.approver.email, updated.approverId, {
+            LINK_URL: appLink(`/approval/${updated.id}`),  // 메일에서 해당 화면으로 바로 이동
             REQUESTER_NAME: updated.requester.name || updated.requester.username,
             APPROVER_NAME: updated.approver.name || updated.approver.username,
             TEAM_NAME: updated.monthlyReport.team.name,
@@ -3573,7 +3577,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // 이메일 발송
       if (approval.approver?.email) {
         try {
-          const baseUrl = process.env.BASE_URL || `http://localhost:${process.env.PORT || 5001}`;
+          const baseUrl = appLink('').replace(/\/$/, '');  // 운영 주소 (localhost 링크 방지)
           const approvalUrl = `${baseUrl}/education-approval/${approval.id}`;
 
           const { sendEmailByType } = await import('./simpleEmailService');
@@ -3672,6 +3676,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         try {
           const { sendEmailByType } = await import('./simpleEmailService');
           void sendEmailByType('EDU_APPROVAL_APPROVED', updated.requester.email, updated.requesterId, {
+            LINK_URL: appLink(`/education-approval/${updated.id}`),  // 메일에서 해당 화면으로 바로 이동
             REQUESTER_NAME: updated.requester.name || updated.requester.username,
             APPROVER_NAME: updated.approver.name || updated.approver.username,
             SITE: updated.site,
@@ -3734,6 +3739,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         try {
           const { sendEmailByType } = await import('./simpleEmailService');
           void sendEmailByType('EDU_APPROVAL_REJECTED', updated.requester.email, updated.requesterId, {
+            LINK_URL: appLink(`/education-approval/${updated.id}`),  // 메일에서 해당 화면으로 바로 이동
             REQUESTER_NAME: updated.requester.name || updated.requester.username,
             APPROVER_NAME: updated.approver.name || updated.approver.username,
             SITE: updated.site,
@@ -12038,6 +12044,7 @@ ${JSON.stringify(toolResults, null, 2)}
         }
 
         // 응답을 기다리게 하지 않음 (SMTP 지연 시 등록 요청이 수십 초 걸리던 문제)
+        (vars as any).LINK_URL = appLink(`/potential-risks/${risk.id}`);  // 해당 잠재위험 상세로 바로 이동
         for (const [email, rid] of Array.from(recipients.entries())) {
           void sendEmailByType('POTENTIAL_RISK_NEW' as any, email, rid, vars).catch(() => {});
         }
@@ -12144,6 +12151,7 @@ ${JSON.stringify(toolResults, null, 2)}
       // 회신 알림: 내용이 실제로 바뀌었고, 작성자 본인이 수정한 게 아닐 때만
       if (replyChanged && updated.createdBy?.email && user.id !== updated.createdById) {
         sendEmailByType('POTENTIAL_RISK_REPLIED' as any, updated.createdBy.email, updated.createdBy.id, {
+          LINK_URL: appLink(`/potential-risks/${updated.id}`),  // 메일에서 해당 화면으로 바로 이동
           TEAM_NAME: updated.assignedTeam.name,
           LOCATION: updated.location,
           STATUS: updated.isCompleted ? '완료' : '진행중',
@@ -12153,6 +12161,7 @@ ${JSON.stringify(toolResults, null, 2)}
       // 담당부서 변경 시 새 팀장에게 신규 배정 알림
       if (data.assignedTeamId !== undefined && data.assignedTeamId !== risk.assignedTeamId && updated.assignedTeam?.leader?.email) {
         sendEmailByType('POTENTIAL_RISK_NEW' as any, updated.assignedTeam.leader.email, updated.assignedTeam.leader.id, {
+          LINK_URL: appLink(`/potential-risks/${updated.id}`),  // 메일에서 해당 화면으로 바로 이동
           TEAM_NAME: updated.assignedTeam.name,
           LOCATION: updated.location,
           RISK: updated.riskDescription,
@@ -12876,6 +12885,7 @@ ${JSON.stringify(toolResults, null, 2)}
       if (ra.team.approver.email) {
         const { sendEmailByType } = await import('./simpleEmailService');
         sendEmailByType('RA_POST_IMPROVEMENT_REQUEST', ra.team.approver.email, ra.team.approver.id, {
+          LINK_URL: appLink(`/risk-assessments/${req.params.id}`),  // 메일에서 해당 화면으로 바로 이동
           APPROVER_NAME: ra.team.approver.name || ra.team.approver.username,
           REQUESTER_NAME: user.name || user.username,
           TEAM_NAME: ra.team.name,
@@ -12918,6 +12928,7 @@ ${JSON.stringify(toolResults, null, 2)}
         if (author?.email) {
           const { sendEmailByType } = await import('./simpleEmailService');
           sendEmailByType('RA_POST_IMPROVEMENT_APPROVED', author.email, author.id, {
+            LINK_URL: appLink(`/risk-assessments/${req.params.id}`),  // 메일에서 해당 화면으로 바로 이동
             AUTHOR_NAME: author.name || author.username,
             APPROVER_NAME: user.name || user.username,
             SITE: ra.site,
@@ -13282,6 +13293,7 @@ ${JSON.stringify(toolResults, null, 2)}
         const nProgress = list.length - nPending;
         const oldest = list.reduce((a, b) => (new Date(a.discoveredAt) < new Date(b.discoveredAt) ? a : b));
         const result: any = await sendEmailByType('POTENTIAL_RISK_REMINDER' as any, leader.email!, leader.id, {
+          LINK_URL: appLink((list.length === 1 ? `/potential-risks/${first.id}` : '/potential-risks')),  // 메일에서 해당 화면으로 바로 이동
           TEAM_NAME: first.assignedTeam!.name,
           LOCATION: list.length === 1 ? first.location : `${first.location} 외 ${list.length - 1}건`,
           RISK: list.map((r, i) => `${i + 1}. [${r.location}] ${r.riskDescription}`).join(' / '),

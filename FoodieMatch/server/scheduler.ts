@@ -1,6 +1,7 @@
 import * as cron from 'node-cron';
 import { prisma } from './db';
 import { sendEmailByType } from './simpleEmailService';
+import { appLink } from './lib/appUrl';
 import { executeAllConditions } from './conditionExecutor';
 import { isHoliday } from './utils/holidayUtils';
 
@@ -268,6 +269,7 @@ export function scheduleApprovalReminders() {
             req.approver.email,
             req.approver.id,
             {
+              LINK_URL: appLink(`/approval/${req.id}`),  // 대기 중인 결재 상세로 바로 이동
               teamName,
               leaderName: req.approver.name || req.approver.username,
               requesterName: req.requester?.name || req.requester?.username || '',

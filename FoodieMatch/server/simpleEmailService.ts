@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { getAppUrl, appLink, DEFAULT_EMAIL_LINK_PATH, EMAIL_LINK_LABEL } from './lib/appUrl';
 import { prisma } from './db'; // 싱글턴 PrismaClient 사용 (별도 인스턴스 생성 금지 - 메모리 절약)
 
 // 사이트별 발신자 이름 매핑
@@ -122,6 +123,36 @@ export async function verifyEmailConnection(): Promise<{ success: boolean; error
 const escapeHtml = (v: string) =>
   v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
+/**
+ * 메일 제목·본문 생성 — 링크 기준 주소, 메일 종류별 바로가기 링크(LINK_URL), 버튼 자동 추가.
+ * (발송 없이 렌더링만 검증할 수 있도록 분리)
+ */
+export function buildEmailContent(emailType: string, subjectTpl: string, contentTpl: string, variables: Record<string, any>) {
+  const vars: Record<string, any> = { ...variables };
+  const appUrl = getAppUrl();
+  if (!vars.baseUrl) vars.baseUrl = appUrl;
+  if (!vars.APP_URL) vars.APP_URL = appUrl;
+  if (!vars.LINK_URL) {
+    vars.LINK_URL = vars.APPROVAL_URL || vars.REPORT_URL || appLink(DEFAULT_EMAIL_LINK_PATH[emailType] || '/');
+  }
+  // 템플릿에 링크 변수가 있는데 값이 비면 기본 링크로 (빈 링크·{{REPORT_URL}} 원문 노출 방지)
+  for (const key of ['APPROVAL_URL', 'REPORT_URL', 'LOGIN_URL']) {
+    if (!vars[key]) vars[key] = key === 'LOGIN_URL' ? appLink('/login') : vars.LINK_URL;
+  }
+  const subject = renderTemplate(subjectTpl, vars);
+  // 과거 템플릿에 고정된 접속 불가 도메인 → 실제 앱 주소
+  let content = contentTpl.replace(/https?:\/\/safety\.soosan\.co\.kr/g, appUrl);
+  // 링크 버튼이 없는 템플릿엔 바로가기 버튼 자동 추가 (독촉·알림 메일에서 바로 이동)
+  if (!/<a\s[^>]*href=/i.test(content)) {
+    const label = EMAIL_LINK_LABEL[emailType] || '안전보건 플랫폼 열기';
+    const button = `<p style="margin-top:16px;"><a href="{{LINK_URL}}" style="background-color:#2563eb;color:#ffffff;padding:10px 20px;text-decoration:none;border-radius:5px;display:inline-block;">${label}</a></p>`;
+    const idx = content.lastIndexOf('</div>');
+    content = idx >= 0 ? content.slice(0, idx) + button + content.slice(idx) : content + button;
+  }
+  const html = renderTemplate(content, vars, true);
+  return { subject, html };
+}
+
 export function renderTemplate(template: string, variables: Record<string, any>, html: boolean = false): string {
   let rendered = template;
 
@@ -220,14 +251,8 @@ export async function sendEmailByType(
       return { success: false, error: 'Email type is disabled' };
     }
 
-    // baseUrl 변수 추가
-    if (!variables.baseUrl) {
-      variables.baseUrl = process.env.BASE_URL || 'http://localhost:5173';
-    }
-
-    // 템플릿 렌더링
-    const subject = renderTemplate(config.subject, variables);
-    const html = renderTemplate(config.content, variables, true);
+    // 제목·본문 생성 (링크 기본값·바로가기 버튼 포함)
+    const { subject, html } = buildEmailContent(emailType, config.subject, config.content, variables);
 
     // 이메일 발송 (사이트별 발신자 이름 적용)
     const result = await sendEmail({
