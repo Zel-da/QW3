@@ -210,10 +210,18 @@ export default function MonthlyReportPage() {
 
   // ==================== State Management ====================
   const [selectedTeam, setSelectedTeam] = useState<number | null>(null);
-  const [date, setDate] = useState({
-    year: new Date().getFullYear(),
-    month: new Date().getMonth() + 1
+  // 선택 연월을 세션에 기억 — 결재 요청 후 이력 화면에 갔다 돌아와도 이번 달로 초기화되지 않게
+  // (화성 10월 결재 후 돌아와 아산을 올리다 월이 11월로 바뀌어 잘못 결재된 사례)
+  const [date, setDate] = useState<{ year: number; month: number }>(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem('monthlyReport.date') || 'null');
+      if (saved && Number.isInteger(saved.year) && saved.month >= 1 && saved.month <= 12) return saved;
+    } catch {}
+    return { year: new Date().getFullYear(), month: new Date().getMonth() + 1 };
   });
+  useEffect(() => {
+    try { sessionStorage.setItem('monthlyReport.date', JSON.stringify(date)); } catch {}
+  }, [date]);
   const [activeTab, setActiveTab] = useState<'attendance' | 'statistics' | 'comprehensive' | 'approval'>('attendance');
 
   const reportDetailRef = useRef<HTMLDivElement>(null);
@@ -1110,9 +1118,15 @@ export default function MonthlyReportPage() {
       }
     }
 
+    // 현장·팀·연월 최종 확인 (월을 잘못 선택한 채 결재 요청하는 것 방지)
+    const teamName = teams?.find((t) => t.id === selectedTeam)?.name || '';
+    if (!confirm(`[${site}] ${teamName}\n${date.year}년 ${date.month}월 TBM 결재를 요청합니다.\n\n현장과 월이 맞습니까?`)) {
+      return;
+    }
+
     // 서명 다이얼로그 표시
     setShowApprovalSignature(true);
-  }, [selectedTeam, date, toast, report, teamLeaderEducationStat, problematicItems]);
+  }, [selectedTeam, date, toast, report, teamLeaderEducationStat, problematicItems, teams, site]);
 
   const handleApprovalSignatureSave = useCallback((signature: string) => {
     if (!selectedTeam) return;
