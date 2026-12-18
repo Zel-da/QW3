@@ -717,6 +717,17 @@ export async function ensureEmailConfigs() {
       sendTiming: 'IMMEDIATE',
     },
     {
+      emailType: 'RA_POST_IMPROVEMENT_REJECTED',
+      subject: '[위험성평가] 개선 후 재결재 반려',
+      content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #dc2626;">개선 후 재결재 반려</h2>
+  <p>{{AUTHOR_NAME}}님, 요청하신 위험성평가({{SITE}}) 개선 후 재결재를 {{APPROVER_NAME}}님이 반려했습니다.</p>
+  <p style="background-color: #fef2f2; border-left: 4px solid #dc2626; padding: 12px;"><strong>반려 사유:</strong> {{REASON}}</p>
+  <p>개선 내용을 보완한 뒤 다시 재결재를 요청해 주세요.</p>
+</div>`,
+      sendTiming: 'IMMEDIATE',
+    },
+    {
       emailType: 'RA_POST_IMPROVEMENT_APPROVED',
       subject: '[위험성평가] 개선 후 재결재 승인 완료',
       content: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">

@@ -182,6 +182,17 @@ export default function DashboardHomePage() {
     enabled: !!user && user.role !== 'PENDING',  // 승인 대기 사용자는 서버에서 403
   });
 
+  // 내가 결재할 교육 결재 대기 (메일 외 진입 경로)
+  const { data: pendingEduApprovals = [] } = useQuery<Array<{ id: string; site: string; year: number; month: number; requester?: { name?: string; username?: string } }>>({
+    queryKey: ['edu-approvals-pending-home'],
+    queryFn: async () => {
+      const res = await fetch('/api/education-approvals/pending', { credentials: 'include' });
+      if (!res.ok) return [];
+      return res.json();
+    },
+    enabled: !!user && user.role !== 'PENDING',
+  });
+
   // 잠재위험 팀별 요약 (메인 상단 2~3줄 표시용)
   const { data: potentialRiskStats } = useQuery<{
     total: number;
@@ -623,7 +634,7 @@ export default function DashboardHomePage() {
         {/* 내가 승인해야 할 결재 — 상단 노란 배너 */}
         {pendingApprovals.length > 0 && (
           <div className="mb-4 max-w-6xl mx-auto">
-            <Link href="/approval-history">
+            <Link href={pendingApprovals.length === 1 ? `/approval/${(pendingApprovals[0] as any).id}` : '/approval-history?tab=received'}>
               <div className="rounded-lg border-2 border-yellow-300 bg-yellow-50 p-3 md:p-4 flex items-center gap-3 cursor-pointer hover:bg-yellow-100 transition-colors">
                 <Clock className="w-5 h-5 md:w-6 md:h-6 text-yellow-600 flex-shrink-0" />
                 <div className="flex-1 min-w-0">
@@ -640,6 +651,23 @@ export default function DashboardHomePage() {
                 <ChevronRight className="w-5 h-5 text-yellow-600 flex-shrink-0" />
               </div>
             </Link>
+          </div>
+        )}
+
+        {/* 내가 결재할 교육 결재 */}
+        {pendingEduApprovals.length > 0 && (
+          <div className="mb-4 max-w-6xl mx-auto space-y-2">
+            {pendingEduApprovals.map((e) => (
+              <Link key={e.id} href={`/education-approval/${e.id}`}>
+                <div className="rounded-lg border-2 border-yellow-300 bg-yellow-50 p-3 flex items-center gap-3 cursor-pointer hover:bg-yellow-100 transition-colors">
+                  <Clock className="w-5 h-5 text-yellow-600 flex-shrink-0" />
+                  <p className="flex-1 text-sm font-semibold text-yellow-900">
+                    교육 결재 대기 — {e.site} {e.year}-{String(e.month).padStart(2, '0')} ({e.requester?.name || e.requester?.username}님)
+                  </p>
+                  <ChevronRight className="w-5 h-5 text-yellow-600 flex-shrink-0" />
+                </div>
+              </Link>
+            ))}
           </div>
         )}
 

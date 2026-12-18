@@ -596,6 +596,24 @@ export default function ApprovalPage() {
 
   // APPROVED 또는 방금 승인 완료: 보고서 뷰어와 함께 표시 (아래 본문에서 처리)
   const isApproved = approvalRequest.status === 'APPROVED' || approvalComplete === 'approved';
+  // 결재 버튼은 지정된 결재자에게만 (요청자·관리자가 열면 403 나는 버튼이 보이던 문제)
+  const isMyApproval = !!currentUser && ((approvalRequest as any).approverId || approvalRequest.approver?.id) === currentUser.id;
+
+  // 회수된 결재: 대기로 보이며 승인 버튼이 남던 문제 → 회수 안내
+  if (approvalRequest.status === 'WITHDRAWN') {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <Card className="max-w-md w-full">
+          <CardContent className="pt-6 text-center">
+            <Clock className="h-12 w-12 text-slate-400 mx-auto mb-4" />
+            <h2 className="text-xl font-semibold mb-2">요청자가 회수한 결재입니다</h2>
+            <p className="text-muted-foreground mb-4">이 결재 요청은 회수되어 더 이상 처리할 필요가 없습니다. 다시 요청되면 새 알림이 발송됩니다.</p>
+            <Button onClick={() => navigate('/')}>대시보드로 이동</Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   if (approvalRequest.status === 'REJECTED') {
     return (
@@ -612,6 +630,12 @@ export default function ApprovalPage() {
                 <p>결재자: {approvalRequest.approver?.name || approvalRequest.approver?.username || '-'}</p>
                 <p>처리 일시: {approvalRequest.approvedAt ? new Date(approvalRequest.approvedAt).toLocaleString('ko-KR') : '-'}</p>
               </div>
+              {(approvalRequest as any).rejectionReason && (
+                <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded p-2 mb-4 text-left">
+                  반려 사유: {(approvalRequest as any).rejectionReason}
+                </p>
+              )}
+              <p className="text-xs text-muted-foreground mb-4">월별 보고서 화면에서 내용을 보완해 다시 결재를 요청할 수 있습니다.</p>
               <Button
                 onClick={() => navigate('/')}
               >
@@ -906,7 +930,14 @@ export default function ApprovalPage() {
         </Card>
 
         {/* E. 서명 + 결재 버튼 (PENDING만) */}
-        {!isApproved && <Card>
+        {!isApproved && !isMyApproval && (
+          <Card>
+            <CardContent className="pt-6 text-center text-sm text-muted-foreground">
+              결재자 {approvalRequest.approver?.name || approvalRequest.approver?.username || ''}님의 결재를 기다리는 중입니다.
+            </CardContent>
+          </Card>
+        )}
+        {!isApproved && isMyApproval && <Card>
           <CardContent className="pt-6 space-y-4">
             {/* 서명 영역 */}
             <div className="space-y-2">

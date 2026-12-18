@@ -35,6 +35,7 @@ export const DEFAULT_EMAIL_LINK_PATH: Record<string, string> = {
   POTENTIAL_RISK_REMINDER: '/potential-risks',
   RA_POST_IMPROVEMENT_REQUEST: '/risk-assessments',
   RA_POST_IMPROVEMENT_APPROVED: '/risk-assessments',
+  RA_POST_IMPROVEMENT_REJECTED: '/risk-assessments',
   FIND_USERNAME: '/login',
   PASSWORD_RESET: '/login',
 };

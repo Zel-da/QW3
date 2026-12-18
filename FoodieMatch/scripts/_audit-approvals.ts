@@ -39,7 +39,7 @@ const out = (t: string, rows: string[]) => console.log(`\n[${rows.length ? '❌'
   const eas = await p.educationApproval.findMany({ include: { approver: { select: { name: true, status: true, email: true } } } });
   out('교육결재: 대기 중인데 결재자 비활성·메일 없음', eas.filter(e => e.status === 'PENDING' && (e.approver.status !== 'ACTIVE' || !e.approver.email)).map(e => `${e.site} ${e.year}-${e.month} 결재자=${e.approver.name}`));
   out('교육결재: 승인인데 승인일·서명 없음', eas.filter(e => e.status === 'APPROVED' && (!e.approvedAt || !(e as any).executiveSignature)).map(e => `${e.site} ${e.year}-${e.month}`));
-  out('교육결재: 대기 7일 초과', eas.filter(e => e.status === 'PENDING' && Date.now() - (e as any).createdAt.getTime() > 7 * 864e5).map(e => `${e.site} ${e.year}-${e.month} 결재자=${e.approver.name}`));
+  out('교육결재: 대기 7일 초과', eas.filter(e => e.status === 'PENDING' && Date.now() - (e as any).requestedAt.getTime() > 7 * 864e5).map(e => `${e.site} ${e.year}-${e.month} 결재자=${e.approver.name}`));
   const setting = await p.appSetting.findUnique({ where: { key: 'approval_approver' } });
   const cands = await p.user.findMany({ where: { name: setting?.value || '정상배', status: 'ACTIVE' } as any, select: { id: true } });
   out('교육결재: 설정된 결재자 이름이 활성 사용자 1명과 정확히 일치', cands.length === 1 ? [] : [`'${setting?.value}' → 활성 사용자 ${cands.length}명`]);

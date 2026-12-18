@@ -16,6 +16,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { useToast } from '@/hooks/use-toast';
 import { useConfirm } from '@/hooks/useConfirm';
+import { apiErrorMessage } from '@/lib/utils';
 import { apiRequest } from '@/lib/queryClient';
 import { PhotoDropzone } from '@/components/PhotoDropzone';
 import { SignatureDialog } from '@/components/SignatureDialog';
@@ -279,17 +280,17 @@ function SubmitApproveBar({ ra, isApprover, canEdit, userName }: { ra: any; isAp
   const submitMut = useMutation({
     mutationFn: async () => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/submit`, { authorSignature: sig || undefined })).json(),
     onSuccess: () => { toast({ title: '제출 완료', description: '결재자 승인 대기' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); qc.invalidateQueries({ queryKey: ['risk-assessments'] }); },
-    onError: (e: any) => toast({ title: '제출 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '제출 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
   const approveMut = useMutation({
     mutationFn: async () => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/approve`, { signature: sig || undefined })).json(),
     onSuccess: () => { toast({ title: '승인 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); qc.invalidateQueries({ queryKey: ['risk-assessments'] }); },
-    onError: (e: any) => toast({ title: '승인 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '승인 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
   const rejectMut = useMutation({
     mutationFn: async () => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/reject`, { reason: rejReason })).json(),
     onSuccess: () => { toast({ title: '반려 처리' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); qc.invalidateQueries({ queryKey: ['risk-assessments'] }); },
-    onError: (e: any) => toast({ title: '반려 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '반려 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
 
   const SignatureBox = (
@@ -375,7 +376,7 @@ function ImportFromPrevious({ ra }: { ra: any }) {
       qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] });
       qc.invalidateQueries({ queryKey: ['/api/risk-assessments', ra.id] });
     },
-    onError: (e: any) => toast({ title: '불러오기 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '불러오기 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
   if (sources.length === 0) return null;
   return (
@@ -424,17 +425,23 @@ function PostImprovementBar({ ra, isApprover, userName }: { ra: any; isApprover:
   const reopenMut = useMutation({
     mutationFn: async () => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/reopen`)).json(),
     onSuccess: () => { toast({ title: '재수정 모드 전환', description: '현재 상태 스냅샷 저장됨. 섹션 편집 후 재제출하세요.' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); },
-    onError: (e: any) => toast({ title: '재수정 전환 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '재수정 전환 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
   const reqPostMut = useMutation({
     mutationFn: async () => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/request-post-improvement-approval`)).json(),
     onSuccess: () => { toast({ title: '개선 후 재결재 요청 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); },
-    onError: (e: any) => toast({ title: '요청 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '요청 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
   const approvePostMut = useMutation({
     mutationFn: async () => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/approve-post-improvement`, { signature: sig || undefined })).json(),
     onSuccess: () => { toast({ title: '개선 후 재결재 승인 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); },
-    onError: (e: any) => toast({ title: '승인 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '승인 실패', description: apiErrorMessage(e), variant: 'destructive' }),
+  });
+
+  const rejectPostMut = useMutation({
+    mutationFn: async (reason: string) => (await apiRequest('POST', `/api/risk-assessments/${ra.id}/reject-post-improvement`, { reason })).json(),
+    onSuccess: () => { toast({ title: '개선 후 재결재 반려', description: '작성자에게 보완 요청 메일이 발송됩니다.' }); qc.invalidateQueries({ queryKey: ['risk-assessment', ra.id] }); qc.invalidateQueries({ queryKey: ['risk-assessments'] }); },
+    onError: (e: any) => toast({ title: '반려 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
 
   const pstatus = ra.postImprovementStatus;
@@ -458,6 +465,17 @@ function PostImprovementBar({ ra, isApprover, userName }: { ra: any; isApprover:
               </Button>
               <Button onClick={() => approvePostMut.mutate()} disabled={approvePostMut.isPending || !sig}>
                 <CheckCircle2 className="w-4 h-4 mr-1.5" />개선 후 승인
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={rejectPostMut.isPending}
+                onClick={() => {
+                  const reason = window.prompt('반려 사유를 입력하세요 (작성자에게 전달됩니다)');
+                  if (reason && reason.trim()) rejectPostMut.mutate(reason.trim());
+                }}
+              >
+                <XCircle className="w-4 h-4 mr-1.5" />반려
               </Button>
             </div>
           )}
@@ -656,17 +674,17 @@ function ProcessManagerPanel({ teamId, teamName, processes, readOnly, onChanged 
   const addMut = useMutation({
     mutationFn: async () => (await apiRequest('POST', '/api/work-processes', { teamId, name: name.trim() })).json(),
     onSuccess: () => { toast({ title: '공정 추가' }); setName(''); onChanged(); },
-    onError: (e: any) => toast({ title: '추가 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '추가 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
   const renameMut = useMutation({
     mutationFn: async () => (await apiRequest('PUT', `/api/work-processes/${editingId}`, { name: editName.trim() })).json(),
     onSuccess: () => { toast({ title: '공정 이름 변경' }); setEditingId(null); onChanged(); },
-    onError: (e: any) => toast({ title: '변경 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '변경 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
   const deleteMut = useMutation({
     mutationFn: async (id: number) => (await apiRequest('DELETE', `/api/work-processes/${id}`)).json(),
     onSuccess: (data: any) => { toast({ title: '처리됨', description: data?.message }); onChanged(); },
-    onError: (e: any) => toast({ title: '삭제 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '삭제 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
 
   return (
@@ -779,7 +797,7 @@ function SectionEducation({ raId, data, teamMembers, readOnly, endpoint, title }
   const saveMut = useMutation({
     mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/${endpoint}`, { conductedAt: conductedAt || null, attendees })).json(),
     onSuccess: () => { toast({ title: '저장 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', raId] }); },
-    onError: (e: any) => toast({ title: '저장 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '저장 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
 
   // 자동 저장 (readOnly 아닐 때, 참여자 명단이나 교육 실시일 변경 시 2.5초 디바운스)
@@ -916,7 +934,7 @@ function SectionWorkerOpinions({ raId, data, processes, readOnly, savedSigs }: {
   const saveMut = useMutation({
     mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/worker-opinions`, { items: itemsWithSigs, sectionSignatures: sectionSigs })).json(),
     onSuccess: () => { toast({ title: '저장 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', raId] }); },
-    onError: (e: any) => toast({ title: '저장 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '저장 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
   const autoSave = useAutoSave({ items: itemsWithSigs, sectionSigs }, () => apiRequest('PUT', `/api/risk-assessments/${raId}/worker-opinions`, { items: itemsWithSigs, sectionSignatures: sectionSigs }), { enabled: !readOnly });
 
@@ -1029,7 +1047,7 @@ function SectionSafetyInfos({ raId, infos, processes, readOnly }: {
       qc.invalidateQueries({ queryKey: ['risk-assessment', raId] });
       setActiveId(data.id);
     },
-    onError: (e: any) => toast({ title: '추가 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '추가 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
 
   const deleteMut = useMutation({
@@ -1038,7 +1056,7 @@ function SectionSafetyInfos({ raId, infos, processes, readOnly }: {
       toast({ title: '조사표 삭제됨' });
       qc.invalidateQueries({ queryKey: ['risk-assessment', raId] });
     },
-    onError: (e: any) => toast({ title: '삭제 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '삭제 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
 
   const activeInfo = infos.find(x => x.id === activeId);
@@ -1143,7 +1161,7 @@ function SectionSafetyInfo({ raId, infoId, data, processes, readOnly, onTitleCha
   const saveMut = useMutation({
     mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/safety-infos/${infoId}`, payload())).json(),
     onSuccess: () => { toast({ title: '저장 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', raId] }); },
-    onError: (e: any) => toast({ title: '저장 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '저장 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
   const autoSave = useAutoSave(
     { title, rawMaterial, product, workerCount, processSteps, checklist, participantsSig },
@@ -1390,7 +1408,7 @@ function SectionEvaluations({ raId, data, teams, processes, raSite, raTeamId, re
   const saveMut = useMutation({
     mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/evaluations`, { items: itemsWithSigs, sectionSignatures: sectionSigs })).json(),
     onSuccess: () => { toast({ title: '저장 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', raId] }); },
-    onError: (e: any) => toast({ title: '저장 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '저장 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
   const autoSave = useAutoSave({ items: itemsWithSigs, sectionSigs }, () => apiRequest('PUT', `/api/risk-assessments/${raId}/evaluations`, { items: itemsWithSigs, sectionSignatures: sectionSigs }), { enabled: !readOnly });
 
@@ -1518,7 +1536,7 @@ function SectionImprovements({ raId, data, evaluations, teams, processes, raSite
   const saveMut = useMutation({
     mutationFn: async () => (await apiRequest('PUT', `/api/risk-assessments/${raId}/improvements`, { items: itemsWithSigs, sectionSignatures: sectionSigs })).json(),
     onSuccess: () => { toast({ title: '저장 완료' }); qc.invalidateQueries({ queryKey: ['risk-assessment', raId] }); },
-    onError: (e: any) => toast({ title: '저장 실패', description: e.message, variant: 'destructive' }),
+    onError: (e: any) => toast({ title: '저장 실패', description: apiErrorMessage(e), variant: 'destructive' }),
   });
   const autoSave = useAutoSave({ items: itemsWithSigs, sectionSigs }, () => apiRequest('PUT', `/api/risk-assessments/${raId}/improvements`, { items: itemsWithSigs, sectionSignatures: sectionSigs }), { enabled: !readOnly });
 

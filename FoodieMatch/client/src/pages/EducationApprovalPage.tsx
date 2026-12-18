@@ -85,6 +85,7 @@ export default function EducationApprovalPage() {
       return res.data;
     },
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['edu-approvals-pending-home'] });
       queryClient.invalidateQueries({ queryKey: ['educationApproval', approvalId] });
       toast({
         title: "결재 완료",
@@ -108,6 +109,7 @@ export default function EducationApprovalPage() {
       return res.data;
     },
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['edu-approvals-pending-home'] });
       queryClient.invalidateQueries({ queryKey: ['educationApproval', approvalId] });
       toast({
         title: "반려 완료",
@@ -339,6 +341,22 @@ export default function EducationApprovalPage() {
     );
   }
 
+  // 회수된 결재: 승인 버튼이 남던 문제 → 회수 안내
+  if (approval.status === 'WITHDRAWN') {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <Card className="max-w-md w-full">
+          <CardContent className="pt-6 text-center">
+            <Clock className="h-12 w-12 text-slate-400 mx-auto mb-4" />
+            <h2 className="text-xl font-semibold mb-2">요청자가 회수한 결재입니다</h2>
+            <p className="text-muted-foreground mb-4">이 결재 요청은 회수되어 더 이상 처리할 필요가 없습니다.</p>
+            <Button onClick={() => navigate('/')}>대시보드로 이동</Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   if (approval.status === 'REJECTED') {
     return (
       <div className="min-h-screen flex items-center justify-center p-4">
@@ -352,6 +370,9 @@ export default function EducationApprovalPage() {
                 <p>결재자: {approval.approver?.name || '-'}</p>
                 <p>처리 일시: {approval.approvedAt ? new Date(approval.approvedAt).toLocaleString('ko-KR') : '-'}</p>
               </div>
+              {(approval as any).rejectionReason && (
+                <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded p-2 mb-4 text-left">반려 사유: {(approval as any).rejectionReason}</p>
+              )}
               <DownloadButtons />
               <Button onClick={() => navigate('/')}>대시보드로 이동</Button>
             </div>

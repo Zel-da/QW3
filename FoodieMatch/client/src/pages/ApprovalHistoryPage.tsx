@@ -107,7 +107,8 @@ export default function ApprovalHistoryPage() {
           </p>
         </div>
 
-        <Tabs defaultValue="sent" className="w-full">
+        {/* ?tab=received 로 들어오면 받은 결재함부터 (대시보드 결재 대기 배너·독촉 메일) */}
+        <Tabs defaultValue={typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'received' ? 'received' : 'sent'} className="w-full">
           <TabsList className="grid w-full max-w-md grid-cols-2">
             <TabsTrigger value="sent">요청한 결재</TabsTrigger>
             <TabsTrigger value="received">받은 결재</TabsTrigger>

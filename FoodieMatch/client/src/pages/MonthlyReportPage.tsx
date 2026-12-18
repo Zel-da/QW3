@@ -17,7 +17,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useAuth } from '@/context/AuthContext';
 import { useSite, Site } from '@/hooks/use-site';
-import { stripSiteSuffix, getInspectionYearRange } from '@/lib/utils';
+import { stripSiteSuffix, getInspectionYearRange, apiErrorMessage } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { Loader2, Filter, Search, FileDown, UserCheck, AlertTriangle, CheckCircle, XCircle, Clock, BookOpen, History, X, Undo2, Send } from 'lucide-react';
 import type { DailyReport, User, Team, Course, UserProgress, UserAssessment, TeamMember } from '@shared/schema';
@@ -459,11 +459,7 @@ export default function MonthlyReportPage() {
       setShowApprovalDialog(false);
       setExecutiveName('');
       setExecutiveSignature('');
-
-      // 1.5초 후 승인 이력 페이지로 이동
-      setTimeout(() => {
-        setLocation('/approval-history');
-      }, 1500);
+      // 이력 화면 이동은 호출부에서 (다른 현장 동시 요청을 마친 뒤 이동해야 이력에 함께 보임)
     },
     onError: (error: any) => {
       // apiRequest는 Error 객체를 던지고, 메시지에 JSON이 포함될 수 있음
@@ -1177,16 +1173,20 @@ export default function MonthlyReportPage() {
               await createApprovalRequest({ teamId: sib.id, year, month, requesterSignature: signature });
               toast({ title: '결재 요청 완료', description: `[${sib.site}] ${sib.name} ${month}월 결재도 요청했습니다.` });
             } catch (e: any) {
-              toast({ title: `[${sib.site}] ${sib.name} 결재 요청 실패`, description: e?.message || '다시 시도해주세요.', variant: 'destructive' });
+              toast({ title: `[${sib.site}] ${sib.name} 결재 요청 실패`, description: apiErrorMessage(e, '다시 시도해주세요.'), variant: 'destructive' });
             }
           }
           for (const sib of siblings.filter((x) => !x.canRequest)) {
             console.log(`[결재 요청] ${sib.site} ${sib.name} ${month}월은 이미 ${sib.status}`);
           }
         } catch {}
+        // 모든 요청을 마친 뒤 이력 갱신·이동
+        queryClient.invalidateQueries({ queryKey: ['sentApprovals'] });
+        queryClient.invalidateQueries({ queryKey: ['monthly-approval-status'] });
+        setTimeout(() => setLocation('/approval-history'), 800);
       },
     });
-  }, [selectedTeam, date, approvalMutation, toast]);
+  }, [selectedTeam, date, approvalMutation, toast, queryClient, setLocation]);
 
   const handleEduApprovalRequest = useCallback(() => {
     if (!site) {
@@ -1409,12 +1409,12 @@ export default function MonthlyReportPage() {
                               })}
                             </p>
                           </div>
-                          {approvalRequest.approverSignature && (
+                          {approvalRequest.executiveSignature && (
                             <div>
                               <Label className="text-sm text-muted-foreground">결재자 서명</Label>
                               <div className="mt-2 border rounded-md p-2 bg-white inline-block">
                                 <img
-                                  src={approvalRequest.approverSignature}
+                                  src={approvalRequest.executiveSignature}
                                   alt="결재자 서명"
                                   className="h-20 object-contain"
                                 />

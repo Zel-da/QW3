@@ -252,24 +252,31 @@ export function scheduleApprovalReminders() {
           return;
         }
 
-        // 같은 결재자에게 중복 발송 방지
-        const sentEmails = new Set<string>();
-        let sentCount = 0;
-
+        // 결재자별로 묶어 1통 — 대기 건이 여러 개면 모두 알림 (이전엔 첫 건만 알리고 나머지 누락)
+        const byApprover = new Map<string, typeof pendingRequests>();
         for (const req of pendingRequests) {
           if (!req.approver?.email) continue;
-          if (sentEmails.has(req.approver.email)) continue;
-          sentEmails.add(req.approver.email);
+          if (!byApprover.has(req.approver.email)) byApprover.set(req.approver.email, []);
+          byApprover.get(req.approver.email)!.push(req);
+        }
+        let sentCount = 0;
 
-          const teamName = (req.monthlyReport?.teamNameSnapshot || req.monthlyReport?.team?.name) || '알 수 없음';
+        for (const list of Array.from(byApprover.values())) {
+          list.sort((a, b) => new Date(a.requestedAt).getTime() - new Date(b.requestedAt).getTime());
+          const req = list[0];  // 가장 오래된 건 기준
+          const nameOf = (r: any) => (r.monthlyReport?.teamNameSnapshot || r.monthlyReport?.team?.name) || '알 수 없음';
+          const teamName = list.length === 1
+            ? nameOf(req)
+            : `${nameOf(req)} 외 ${list.length - 1}건 (${list.map(r => `${nameOf(r)} ${r.monthlyReport?.month}월`).join(', ')})`;
           const daysSince = Math.floor((now.getTime() - new Date(req.requestedAt).getTime()) / (24 * 60 * 60 * 1000));
 
           await sendEmailByType(
             'APPROVAL_REMINDER',
-            req.approver.email,
+            req.approver.email!,
             req.approver.id,
             {
-              LINK_URL: appLink(`/approval/${req.id}`),  // 대기 중인 결재 상세로 바로 이동
+              // 1건이면 그 결재 상세, 여러 건이면 받은 결재함
+              LINK_URL: list.length === 1 ? appLink(`/approval/${req.id}`) : appLink('/approval-history?tab=received'),
               teamName,
               leaderName: req.approver.name || req.approver.username,
               requesterName: req.requester?.name || req.requester?.username || '',

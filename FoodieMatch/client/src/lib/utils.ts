@@ -73,3 +73,14 @@ export function sortTeams<T extends { name: string; site?: string | null }>(
 export function toLocalYmd(d: Date = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+
+/** API 오류를 사람이 읽을 메시지로 — apiRequest 오류는 '400: {"message":"..."}' 형태라 원문이 그대로 노출되던 문제 */
+export function apiErrorMessage(e: any, fallback = '처리 중 오류가 발생했습니다.'): string {
+  if (e?.response?.data?.message) return e.response.data.message;
+  const raw = String(e?.message || '');
+  const jsonStart = raw.indexOf('{');
+  if (jsonStart >= 0) {
+    try { const j = JSON.parse(raw.slice(jsonStart)); if (j?.message) return j.message; } catch {}
+  }
+  return raw.replace(/^\d{3}:\s*/, '') || fallback;
+}

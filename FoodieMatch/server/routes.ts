@@ -2233,16 +2233,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      const updatedTeam = await prisma.team.update({
-        where: { id: parseInt(req.params.teamId) },
-        data: { approverId: userId },
-        include: {
-          leader: { select: SAFE_USER_SELECT },
-          approver: { select: SAFE_USER_SELECT }
+      // 결재자 변경 시 대기 중인 월별 결재도 새 결재자에게 이관 (이전엔 예전 결재자에게 묶여 새 결재자가 못 봄)
+      const [updatedTeam, moved] = await prisma.$transaction(async (tx) => {
+        const t = await tx.team.update({
+          where: { id: parseInt(req.params.teamId) },
+          data: { approverId: userId },
+          include: {
+            leader: { select: SAFE_USER_SELECT },
+            approver: { select: SAFE_USER_SELECT }
+          }
+        });
+        let movedCount = 0;
+        if (userId) {
+          const r = await tx.approvalRequest.updateMany({
+            where: { status: 'PENDING', monthlyReport: { teamId: t.id }, approverId: { not: userId } },
+            data: { approverId: userId },
+          });
+          movedCount = r.count;
+          await tx.monthlyApproval.updateMany({ where: { teamId: t.id, status: { in: ['DRAFT', 'PENDING'] } }, data: { approverId: userId } });
         }
+        return [t, movedCount] as const;
       });
 
-      res.json(updatedTeam);
+      res.json({ ...updatedTeam, movedPendingApprovals: moved });
     } catch (error) {
       console.error("Failed to set team approver:", error);
       res.status(500).json({ message: "Failed to set team approver" });
@@ -2836,10 +2849,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: '승인 또는 대기 중인 결재만 취소할 수 있습니다.' });
       }
       await prisma.$transaction(async (tx) => {
-        await tx.approvalRequest.update({
-          where: { id: ar.id },
+        const claimed = await tx.approvalRequest.updateMany({
+          where: { id: ar.id, status: { in: ['APPROVED', 'PENDING'] } },
           data: { status: 'REJECTED', rejectionReason: `[관리자 취소] ${reason}` },
         });
+        if (claimed.count === 0) throw Object.assign(new Error('ALREADY_PROCESSED'), { code: 'ALREADY_PROCESSED' });
         await tx.monthlyApproval.update({ where: { id: ar.reportId }, data: { status: 'DRAFT', approvedAt: null } });
         await tx.auditLog.create({
           data: {
@@ -2850,8 +2864,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
           },
         });
       });
+      // 요청자에게 반려 메일로 안내 (다시 요청하도록)
+      const requester = await prisma.user.findUnique({ where: { id: ar.requesterId }, select: { id: true, name: true, username: true, email: true } });
+      if (requester?.email) {
+        const { sendEmailByType } = await import('./simpleEmailService');
+        void sendEmailByType('APPROVAL_REJECTED', requester.email, requester.id, {
+          LINK_URL: appLink(`/approval/${ar.id}`),
+          REQUESTER_NAME: requester.name || requester.username,
+          TEAM_NAME: ar.monthlyReport.team.name,
+          YEAR: String(ar.monthlyReport.year),
+          MONTH: String(ar.monthlyReport.month),
+          APPROVER_NAME: '관리자',
+          REJECTION_REASON: `[관리자 취소] ${reason}`,
+          REJECTED_AT: new Date().toLocaleString('ko-KR'),
+        }).catch(() => {});
+      }
       res.json({ message: `${ar.monthlyReport.team.site}/${ar.monthlyReport.team.name} ${ar.monthlyReport.year}년 ${ar.monthlyReport.month}월 결재를 취소했습니다. 팀에서 다시 요청할 수 있습니다.` });
     } catch (error) {
+      if ((error as any)?.code === 'ALREADY_PROCESSED') return res.status(409).json({ message: '이미 처리 상태가 바뀐 결재입니다. 새로고침 후 확인하세요.' });
       console.error('admin-cancel 실패:', error);
       res.status(500).json({ message: '결재 취소 실패' });
     }
@@ -2892,6 +2922,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({
           message: "결재자가 설정되지 않았습니다. 팀 관리에서 결재자를 먼저 설정해주세요."
         });
+      }
+
+      // 본인이 결재자인 팀은 직접 요청 불가 (요청 후 스스로 승인하는 것 방지 — 교육 결재와 같은 기준)
+      if (team.approverId === requesterId) {
+        return res.status(400).json({ message: "본인이 결재자로 지정된 팀은 직접 결재 요청할 수 없습니다. 팀 결재자를 확인해주세요.", code: 'SELF_APPROVAL' });
       }
 
       // TBM이 한 건도 없는 달은 결재할 내용이 없음 (월 선택 실수 방지)
@@ -3473,6 +3508,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // ========== EDUCATION APPROVAL SYSTEM (안전교육 현황 결재 시스템) ==========
 
   // 교육 결재 상태 조회 (site/year/month별)
+  // 내가 결재할 교육 결재 대기 목록 (대시보드 배너·결재 이력용 — 메일 외 진입 경로)
+  app.get("/api/education-approvals/pending", requireAuth, async (req, res) => {
+    try {
+      const list = await prisma.educationApproval.findMany({
+        where: { approverId: req.session.user!.id, status: 'PENDING' },
+        select: { id: true, site: true, year: true, month: true, requestedAt: true, requester: { select: { name: true, username: true } } },
+        orderBy: { requestedAt: 'desc' },
+      });
+      res.json(list);
+    } catch (error) {
+      console.error('education pending 실패:', error);
+      res.status(500).json({ message: '조회 실패' });
+    }
+  });
+
   app.get("/api/education-approvals/status", requireAuth, async (req, res) => {
     try {
       const { site, year, month } = req.query;
@@ -3494,6 +3544,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       });
 
+      // 서명 이미지는 당사자·관리자·안전팀만 (상태 조회로 서명이 노출되던 문제)
+      const viewer = req.session.user!;
+      if (approval && !['ADMIN', 'SAFETY_TEAM'].includes(viewer.role) && approval.requesterId !== viewer.id && approval.approverId !== viewer.id) {
+        const { requesterSignature, executiveSignature, ...rest } = approval as any;
+        return res.json(rest);
+      }
       res.json(approval);
     } catch (error) {
       console.error("Failed to fetch education approval status:", error);
@@ -3509,6 +3565,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (!site || !year || !month) {
         return res.status(400).json({ message: "site, year, month are required" });
+      }
+      // 본인 현장만 (관리자·안전팀 제외)
+      if (!canViewSite(req.session.user, site as string)) {
+        return res.status(403).json({ message: "본인 현장의 교육 결재만 요청할 수 있습니다." });
       }
 
       // 결재자: 관리자 설정(approval_approver)에서만 결정 — 요청 본문의 approverName은 무시
@@ -12939,6 +12999,41 @@ ${JSON.stringify(toolResults, null, 2)}
     } catch (error) {
       console.error('Failed to approve post-improvement:', error);
       res.status(500).json({ message: '개선 후 재결재 승인 실패' });
+    }
+  });
+
+  // B7. 개선 후 재결재 반려 — 결재자가 개선 미흡 판단 시 (이전엔 반려 경로가 없어 대기 상태로 영구 고정)
+  app.post("/api/risk-assessments/:id/reject-post-improvement", requireAuth, async (req, res) => {
+    try {
+      const user = req.session.user!;
+      const reason = String(req.body?.reason || '').trim();
+      const ra = await prisma.riskAssessment.findUnique({
+        where: { id: req.params.id },
+        include: { team: { select: { approverId: true, name: true } }, author: { select: { id: true, name: true, username: true, email: true } } },
+      });
+      if (!ra) return res.status(404).json({ message: '평가를 찾을 수 없습니다' });
+      if (user.role !== 'ADMIN' && ra.team.approverId !== user.id) {
+        return res.status(403).json({ message: '결재 권한이 없습니다 (팀 결재자만 가능)' });
+      }
+      const claimed = await prisma.riskAssessment.updateMany({
+        where: { id: ra.id, postImprovementStatus: 'PENDING' },
+        data: { postImprovementStatus: null, postImprovementApproverSig: null, postImprovementApprovedAt: null },
+      });
+      if (claimed.count === 0) return res.status(409).json({ message: '개선 후 재결재 대기 상태가 아닙니다. 새로고침 후 확인하세요.' });
+      if (ra.author?.email) {
+        const { sendEmailByType } = await import('./simpleEmailService');
+        void sendEmailByType('RA_POST_IMPROVEMENT_REJECTED', ra.author.email, ra.author.id, {
+          LINK_URL: appLink(`/risk-assessments/${ra.id}`),
+          AUTHOR_NAME: ra.author.name || ra.author.username,
+          APPROVER_NAME: user.name || user.username,
+          REASON: reason || '사유 없음',
+          SITE: ra.site,
+        }).catch(() => {});
+      }
+      res.json({ message: '개선 후 재결재를 반려했습니다. 개선 내용을 보완한 뒤 다시 요청할 수 있습니다.' });
+    } catch (error) {
+      console.error('Failed to reject post-improvement:', error);
+      res.status(500).json({ message: '개선 후 재결재 반려 실패' });
     }
   });
 
