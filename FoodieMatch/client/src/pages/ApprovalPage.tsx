@@ -16,6 +16,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useToast } from '@/hooks/use-toast';
+import { useAuth } from '@/context/AuthContext';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import {
   CheckCircle,
@@ -246,6 +247,29 @@ export default function ApprovalPage() {
   const { toast } = useToast();
 
   const queryClient = useQueryClient();
+  const { user: currentUser } = useAuth();
+
+  // 관리자: 잘못 승인·요청된 결재 취소 (취소 후 팀이 다시 요청 가능)
+  const adminCancelMutation = useMutation({
+    mutationFn: async (reason: string) => {
+      const res = await axios.post(`/api/approvals/${approvalId}/admin-cancel`, { reason });
+      return res.data;
+    },
+    onSuccess: (data: any) => {
+      toast({ title: '결재 취소 완료', description: data?.message });
+      queryClient.invalidateQueries({ queryKey: ['approvalRequest', approvalId] });
+      queryClient.invalidateQueries({ queryKey: ['sentApprovals'] });
+      queryClient.invalidateQueries({ queryKey: ['receivedApprovals'] });
+      queryClient.invalidateQueries({ queryKey: ['monthly-approval-status'] });
+      queryClient.invalidateQueries({ queryKey: ['monthlyReport'] });
+      queryClient.invalidateQueries({ queryKey: ['approvals-pending-home'] });
+    },
+    onError: (e: any) => toast({ title: '결재 취소 실패', description: e?.response?.data?.message || e.message, variant: 'destructive' }),
+  });
+  const handleAdminCancel = () => {
+    const reason = window.prompt('결재 취소 사유를 입력하세요 (예: 월 선택 오류 — 11월로 잘못 요청됨)\n취소하면 팀에서 다시 결재를 요청할 수 있습니다.');
+    if (reason && reason.trim()) adminCancelMutation.mutate(reason.trim());
+  };
   const [signatureImage, setSignatureImage] = useState<string | null>(null);
   const [isSigDialogOpen, setIsSigDialogOpen] = useState(false);
   const [showRejectDialog, setShowRejectDialog] = useState(false);
@@ -958,6 +982,22 @@ export default function ApprovalPage() {
               <FileText className="h-4 w-4 mr-1.5" />결재 보고서 인쇄
             </Button>
             <Button variant="outline" onClick={() => navigate('/')}>대시보드로 이동</Button>
+          </div>
+        )}
+
+        {/* 관리자 전용: 잘못된 결재 취소 */}
+        {currentUser?.role === 'ADMIN' && (approvalRequest.status === 'APPROVED' || approvalRequest.status === 'PENDING') && (
+          <div className="flex justify-center">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-destructive hover:text-destructive"
+              disabled={adminCancelMutation.isPending}
+              onClick={handleAdminCancel}
+            >
+              <XCircle className="h-4 w-4 mr-1.5" />
+              {adminCancelMutation.isPending ? '취소 중...' : '관리자: 이 결재 취소 (팀 재요청 가능)'}
+            </Button>
           </div>
         )}
 

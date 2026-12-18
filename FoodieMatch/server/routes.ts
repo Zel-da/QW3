@@ -2773,10 +2773,96 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // APPROVAL SYSTEM (결재 시스템: 팀관리자 → 임원)
 
   // 월별보고서 결재 요청 생성 (MonthlyApproval + ApprovalRequest 자동 생성)
+  // 결재 요청 가능 기간: 지난 달까지는 언제든, 당월은 말일 3일 전(KST)부터, 미래 월은 불가
+  // (월초에 "이번 달"을 선택한 채 전월 결재를 올리는 실수가 23건 있었음)
+  const MONTHLY_APPROVAL_OPEN_DAYS_BEFORE_END = 3;
+  const checkApprovalPeriod = (year: number, month: number): string | null => {
+    if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) return '연월이 올바르지 않습니다.';
+    const now = new Date();  // 서버 TZ = Asia/Seoul
+    const target = year * 12 + month, current = now.getFullYear() * 12 + now.getMonth() + 1;
+    if (target > current) return `${year}년 ${month}월은 아직 시작되지 않은 달이라 결재를 요청할 수 없습니다.`;
+    if (target === current) {
+      const lastDay = new Date(year, month, 0).getDate();
+      const openDay = lastDay - MONTHLY_APPROVAL_OPEN_DAYS_BEFORE_END + 1;
+      if (now.getDate() < openDay) {
+        return `${month}월 결재는 ${month}월 ${openDay}일부터 요청할 수 있습니다. 지난달(${month === 1 ? 12 : month - 1}월) 결재를 올리려던 것이라면 위에서 월을 바꿔주세요.`;
+      }
+    }
+    return null;
+  };
+
+  // 같은 팀장이 맡은 다른 현장의 같은 이름 팀 (예: 화성·아산 총무지원팀) + 해당 월 결재 상태
+  // → 한쪽 결재 요청 후 "다른 현장도 같은 월로 요청" 안내용
+  app.get("/api/monthly-approvals/sibling-teams", requireAuth, async (req, res) => {
+    try {
+      const teamId = parseInt(req.query.teamId as string);
+      const year = parseInt(req.query.year as string), month = parseInt(req.query.month as string);
+      const user = req.session.user!;
+      const base = await prisma.team.findUnique({ where: { id: teamId }, select: { name: true, leaderId: true } });
+      if (!base) return res.json([]);
+      const siblings = await prisma.team.findMany({
+        where: { id: { not: teamId }, name: base.name, isActive: true, leaderId: user.id },
+        select: { id: true, name: true, site: true, approverId: true },
+      });
+      const result = [];
+      for (const t of siblings) {
+        const ma = await prisma.monthlyApproval.findUnique({
+          where: { teamId_year_month: { teamId: t.id, year, month } },
+          include: { approvalRequest: { select: { status: true } } },
+        });
+        const st = ma?.approvalRequest?.status;
+        result.push({ ...t, status: st || 'NONE', canRequest: !st || st === 'REJECTED' || st === 'WITHDRAWN' });
+      }
+      res.json(result);
+    } catch (error) {
+      console.error('sibling-teams 실패:', error);
+      res.status(500).json({ message: '조회 실패' });
+    }
+  });
+
+  // 관리자: 승인된 월별 결재 취소 (잘못 승인된 건을 스크립트 없이 바로잡기) — 사유 필수, 감사 로그
+  // 취소 후 상태는 반려(REJECTED)와 같아 팀이 바로 다시 요청할 수 있음
+  app.post("/api/approvals/:id/admin-cancel", requireAuth, requireRole('ADMIN'), async (req, res) => {
+    try {
+      const reason = String(req.body?.reason || '').trim();
+      if (!reason) return res.status(400).json({ message: '취소 사유를 입력해주세요.' });
+      const ar = await prisma.approvalRequest.findUnique({
+        where: { id: req.params.id },
+        include: { monthlyReport: { include: { team: { select: { name: true, site: true } } } } },
+      });
+      if (!ar) return res.status(404).json({ message: '결재를 찾을 수 없습니다.' });
+      if (ar.status !== 'APPROVED' && ar.status !== 'PENDING') {
+        return res.status(400).json({ message: '승인 또는 대기 중인 결재만 취소할 수 있습니다.' });
+      }
+      await prisma.$transaction(async (tx) => {
+        await tx.approvalRequest.update({
+          where: { id: ar.id },
+          data: { status: 'REJECTED', rejectionReason: `[관리자 취소] ${reason}` },
+        });
+        await tx.monthlyApproval.update({ where: { id: ar.reportId }, data: { status: 'DRAFT', approvedAt: null } });
+        await tx.auditLog.create({
+          data: {
+            action: 'UPDATE', entityType: 'APPROVAL', entityId: ar.id, userId: req.session.user!.id,
+            oldValue: { status: ar.status, team: ar.monthlyReport.team, year: ar.monthlyReport.year, month: ar.monthlyReport.month } as any,
+            newValue: { status: 'REJECTED', reason: `[관리자 취소] ${reason}` } as any,
+            ipAddress: req.ip, userAgent: req.get('user-agent'),
+          },
+        });
+      });
+      res.json({ message: `${ar.monthlyReport.team.site}/${ar.monthlyReport.team.name} ${ar.monthlyReport.year}년 ${ar.monthlyReport.month}월 결재를 취소했습니다. 팀에서 다시 요청할 수 있습니다.` });
+    } catch (error) {
+      console.error('admin-cancel 실패:', error);
+      res.status(500).json({ message: '결재 취소 실패' });
+    }
+  });
+
   app.post("/api/monthly-approvals/request", requireAuth, requireRole('TEAM_LEADER', 'EXECUTIVE_LEADER', 'ADMIN'), async (req, res) => {
     try {
       const { teamId, year, month, requesterSignature } = req.body;
       const requesterId = req.session.user!.id;
+
+      const periodError = checkApprovalPeriod(parseInt(year), parseInt(month));
+      if (periodError) return res.status(400).json({ message: periodError, code: 'APPROVAL_PERIOD' });
 
       console.log(`[Monthly Approval Request] teamId: ${teamId}, year: ${year}, month: ${month}, requester: ${requesterId}`);
 
@@ -2805,6 +2891,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({
           message: "결재자가 설정되지 않았습니다. 팀 관리에서 결재자를 먼저 설정해주세요."
         });
+      }
+
+      // TBM이 한 건도 없는 달은 결재할 내용이 없음 (월 선택 실수 방지)
+      const tbmCountForMonth = await prisma.dailyReport.count({
+        where: { teamId: team.id, reportDate: { gte: new Date(year, month - 1, 1), lt: new Date(year, month, 1) } },
+      });
+      if (tbmCountForMonth === 0) {
+        return res.status(400).json({ message: `${year}년 ${month}월에 작성된 TBM이 없어 결재를 요청할 수 없습니다. 월을 확인해주세요.`, code: 'NO_TBM' });
       }
 
       // 2. MonthlyApproval 찾거나 생성
