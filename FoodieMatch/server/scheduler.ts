@@ -432,20 +432,38 @@ async function sendEducationReminders() {
   });
   if (activeCourses.length === 0) return;
 
-  // 교육 대상(isEducationTarget)·활성·승인 완료·활성 팀(또는 무소속) 사용자만
-  const users = await prisma.user.findMany({
+  // 수신 대상 = "라인별 수강 현황(팀장 기준)"에 나오는 사람만 (TBM 작성 팀장)
+  // 같은 기준: 교육 대상·활성 사용자를 팀 이름별로 묶어 팀장 1명 (팀 leaderId → TEAM_LEADER 역할 → 첫 사용자),
+  // 팀 없는 사용자·안전환경보건팀 제외. (이전엔 결재자·임원·관리자·협력사까지 발송됨)
+  const candidates = await prisma.user.findMany({
     where: {
       email: { not: null },
       status: 'ACTIVE',
       role: { not: 'PENDING' },
       isEducationTarget: true,
-      OR: [{ teamId: null }, { team: { isActive: true } }],
+      teamId: { not: null },
+      team: { isActive: true },
     } as any,
+    orderBy: { name: 'asc' },
     select: {
-      id: true, name: true, username: true, email: true,
+      id: true, name: true, username: true, email: true, role: true,
+      team: { select: { name: true, leaderId: true } },
       userProgress: { where: { completed: true }, select: { courseId: true } },
     },
   });
+  const teamGroups = new Map<string, typeof candidates>();
+  for (const u of candidates) {
+    const tn = u.team?.name;
+    if (!tn || tn === '안전환경보건팀') continue;
+    if (!teamGroups.has(tn)) teamGroups.set(tn, []);
+    teamGroups.get(tn)!.push(u);
+  }
+  const users: typeof candidates = [];
+  for (const list of Array.from(teamGroups.values())) {
+    const lid = list[0].team?.leaderId;
+    const leader = (lid && list.find(u => u.id === lid)) || list.find(u => u.role === 'TEAM_LEADER') || list[0];
+    users.push(leader);
+  }
 
   // 사용자당 1통 — 미이수 과정 목록을 묶어서 (과정 수만큼 메일이 가던 문제)
   let sent = 0;
