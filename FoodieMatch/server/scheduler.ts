@@ -421,6 +421,10 @@ async function executeScheduledEmail(schedule: any) {
 /**
  * 교육 미이수자 알림 전송
  */
+// 독촉 발송 제외 기준 (관리자 요청 2026-12-23)
+const TBM_REMINDER_MAX_DAYS = 20;          // 마지막 TBM이 20일 넘게 지난 팀은 TBM 독촉 제외
+const EDUCATION_REMINDER_MAX_PENDING = 50; // 미이수 과정이 50개 넘는 사람은 교육 독촉 제외
+
 async function sendEducationReminders() {
   const today = new Date();
   const sevenDaysLater = new Date(today);
@@ -472,6 +476,8 @@ async function sendEducationReminders() {
     const done = new Set(user.userProgress.map(p => p.courseId));
     const pending = activeCourses.filter(c => !done.has(c.id));
     if (pending.length === 0) continue;
+    // 미이수 과정이 50개 초과면 사실상 미참여 → 독촉 발송 제외 (관리자 요청 2026-12-23)
+    if (pending.length > EDUCATION_REMINDER_MAX_PENDING) continue;
     const courseName = pending.length === 1
       ? pending[0].title
       : `${pending[0].title} 외 ${pending.length - 1}개 과정`;
@@ -539,17 +545,14 @@ async function sendTBMReminders(bizDaysThreshold: number = 3) {
   for (const team of teams) {
     const lastReport = team.dailyReports[0];
 
-    // TBM을 한 번도 작성하지 않은 팀: 매일 대신 매주 월요일에만 알림 (일수는 팀 생성일 기준)
-    if (!lastReport) {
-      if (today.getDay() !== 1) continue;
-      if (team.createdAt > cutoffDate) continue;  // 막 만든 팀은 유예
-    } else if (lastReport.createdAt > cutoffDate) {
-      // 마지막 작성일이 cutoff 이후면 아직 N영업일 안 지남 → 스킵
-      continue;
-    }
+    // TBM 기록이 없는 팀은 발송 제외 (미사용 팀)
+    if (!lastReport) continue;
+    // 마지막 작성일이 cutoff 이후면 아직 N영업일 안 지남 → 스킵
+    if (lastReport.createdAt > cutoffDate) continue;
 
-    const since = lastReport ? lastReport.createdAt : team.createdAt;
-    const daysOverdue = Math.floor((today.getTime() - since.getTime()) / (1000 * 60 * 60 * 24));
+    const daysOverdue = Math.floor((today.getTime() - lastReport.createdAt.getTime()) / (1000 * 60 * 60 * 24));
+    // 장기 미작성(20일 초과) 팀은 사실상 TBM 미운영 팀 → 독촉 발송 제외 (관리자 요청 2026-12-23)
+    if (daysOverdue > TBM_REMINDER_MAX_DAYS) continue;
 
     // 수신자: 팀 leaderId 팀장 + 소속 팀장 역할 사용자 (중복 제거)
     const recipients = new Map<string, any>();
@@ -573,7 +576,7 @@ async function sendTBMReminders(bizDaysThreshold: number = 3) {
     }
 
     if (recipients.size > 0) {
-      console.log(`  📧 ${team.name} - 마지막 작성: ${lastReport ? lastReport.createdAt.toLocaleDateString('ko-KR') : '없음(주 1회 알림)'}`);
+      console.log(`  📧 ${team.name} - 마지막 작성: ${lastReport.createdAt.toLocaleDateString('ko-KR')}`);
       sentCount++;
     }
   }
