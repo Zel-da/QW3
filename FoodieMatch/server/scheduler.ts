@@ -424,6 +424,10 @@ async function executeScheduledEmail(schedule: any) {
 // 독촉 발송 제외 기준 (관리자 요청 2026-12-23)
 const TBM_REMINDER_MAX_DAYS = 20;          // 마지막 TBM이 20일 넘게 지난 팀은 TBM 독촉 제외
 const EDUCATION_REMINDER_MAX_PENDING = 50; // 미이수 과정이 50개 넘는 사람은 교육 독촉 제외
+// 기준과 별개로 TBM 독촉을 보내지 않을 팀 (팀 id) — 관리자 지정
+const TBM_REMINDER_EXCLUDED_TEAM_IDS = new Set<number>([
+  80, // 아산 CR개발팀 (2026-12-23 관리자 요청)
+]);
 
 async function sendEducationReminders() {
   const today = new Date();
@@ -545,6 +549,8 @@ async function sendTBMReminders(bizDaysThreshold: number = 3) {
   for (const team of teams) {
     const lastReport = team.dailyReports[0];
 
+    // 관리자 지정 제외 팀
+    if (TBM_REMINDER_EXCLUDED_TEAM_IDS.has(team.id)) continue;
     // TBM 기록이 없는 팀은 발송 제외 (미사용 팀)
     if (!lastReport) continue;
     // 마지막 작성일이 cutoff 이후면 아직 N영업일 안 지남 → 스킵
