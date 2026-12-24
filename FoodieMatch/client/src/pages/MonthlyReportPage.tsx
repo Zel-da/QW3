@@ -98,20 +98,6 @@ const fetchTeamMembers = async (teamId: number): Promise<TeamMember[]> => {
   return res.json();
 };
 
-// 서버와 같은 규칙: 지난 달까지는 언제든, 당월은 말일 3일 전부터, 미래 월 불가
-const approvalPeriodError = (year: number, month: number): string | null => {
-  const now = new Date();
-  const target = year * 12 + month, current = now.getFullYear() * 12 + now.getMonth() + 1;
-  if (target > current) return `${year}년 ${month}월은 아직 시작되지 않은 달이라 결재를 요청할 수 없습니다.`;
-  if (target === current) {
-    const openDay = new Date(year, month, 0).getDate() - 3 + 1;
-    if (now.getDate() < openDay) {
-      return `${month}월 결재는 ${month}월 ${openDay}일부터 요청할 수 있습니다. 지난달(${month === 1 ? 12 : month - 1}월) 결재를 올리려던 것이라면 위에서 월을 바꿔주세요.`;
-    }
-  }
-  return null;
-};
-
 const createApprovalRequest = async (payload: {
   teamId: number;
   year: number;
@@ -1087,7 +1073,7 @@ export default function MonthlyReportPage() {
     }
   }, [site, downloadYear, downloadMonth, downloadDay, educationManager, educationApprover, toast, useTeamSpecificDates, teamDateMap]);
 
-  const handleApprovalRequest = useCallback(() => {
+  const handleApprovalRequest = useCallback(async () => {
     console.log('[결재 요청] 버튼 클릭됨', { selectedTeam, date });
 
     if (!selectedTeam) {
@@ -1100,11 +1086,19 @@ export default function MonthlyReportPage() {
       return;
     }
 
-    // 결재 요청 가능 기간 확인 (월 선택 실수 방지)
-    const periodError = approvalPeriodError(date.year, date.month);
-    if (periodError) {
-      toast({ title: "결재 요청 기간이 아닙니다", description: periodError, variant: "destructive" });
-      return;
+    // 결재 요청 가능 기간 확인 (월 선택 실수 방지) — 공휴일까지 반영한 서버 판정 사용
+    // 토스트는 몇 초 뒤 사라져 못 보고 지나치는 경우가 있어 알림창으로 표시
+    try {
+      const res = await fetch(`/api/monthly-approvals/period-check?teamId=${selectedTeam}&year=${date.year}&month=${date.month}`, { credentials: 'include' });
+      if (res.ok) {
+        const chk = await res.json();
+        if (chk && chk.ok === false) {
+          window.alert(`결재 요청 기간이 아닙니다.\n\n${chk.message}`);
+          return;
+        }
+      }
+    } catch {
+      // 확인 실패 시 진행 (서버 요청 단계에서 다시 검사)
     }
 
     // 검증: 보고서 존재 여부 확인
